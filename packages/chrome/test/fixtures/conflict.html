@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Conflict fixture conversation</title>
+  </head>
+  <body>
+    <main>
+      <div>
+        <div>
+          <div data-testid="user-message">database: postgres. The API must have rate limiting on every endpoint.</div>
+        </div>
+      </div>
+      <div>
+        <div>
+          <div data-test-render-id="r1">
+            <p>Got it. The deployment must have zero downtime.</p>
+            <pre><code class="language-ts">// secret internal comment
+export function limit() {
+  return 429;
+}</code></pre>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div>
+          <div data-testid="user-message">Actually database: mysql. The system should offer retries with backoff.</div>
+        </div>
+      </div>
+      <div>
+        <div>
+          <div data-test-render-id="r2">
+            <p>The system must log all errors. The system should cache responses where possible.</p>
+          </div>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

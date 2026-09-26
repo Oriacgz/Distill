@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Copilot fixture conversation</title>
+  </head>
+  <body>
+    <main>
+      <div role="log">
+        <div data-content="user-message" data-message-id="c1">
+          <p>Write a python function that checks if a number is prime.</p>
+        </div>
+        <div data-content="ai-message" data-message-id="c2">
+          <div class="ac-textBlock">
+            <p>Here is a simple primality check.</p>
+            <pre><code class="language-python">def is_prime(n: int) -&gt; bool:
+    if n &lt; 2:
+        return False
+    for i in range(2, int(n ** 0.5) + 1):
+        if n % i == 0:
+            return False
+    return True</code></pre>
+            <p>Complexity summary:</p>
+            <table>
+              <thead><tr><th>case</th><th>time</th></tr></thead>
+              <tbody>
+                <tr><td>trial division</td><td>O(√n)</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div data-content="user-message" data-message-id="c3">
+          <p>Now write the same in typescript.</p>
+        </div>
+        <div data-content="ai-message" data-message-id="c4">
+          <div class="ac-textBlock">
+            <p>Here is the typescript version:</p>
+            <pre><code class="language-typescript">function isPrime(n: number): boolean {
+  if (n &lt; 2) return false;
+  for (let i = 2; i * i &lt;= n; i++) if (n % i === 0) return false;
+  return true;
+}</code></pre>
+          </div>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

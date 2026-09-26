@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Fixture conversation</title>
+  </head>
+  <body>
+    <main>
+      <div>
+        <div>
+          <div data-testid="user-message">Please review this snippet and suggest a fix.</div>
+        </div>
+      </div>
+      <div>
+        <div>
+          <div data-test-render-id="r1">
+            <p>Sure — the bug is in the retry loop.</p>
+            <pre><code class="language-ts">export function retry(n: number): number {
+  return n &gt; 0 ? n : 1;
+}</code></pre>
+            <details>
+              <summary><p>Thought for 2s</p></summary>
+              <div><p>The guard should clamp to 1.</p></div>
+            </details>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div>
+          <div data-testid="user-message">Now compare the two options.</div>
+        </div>
+      </div>
+      <div>
+        <div>
+          <div data-test-render-id="r2">
+            <p>Here is the comparison:</p>
+            <table>
+              <thead><tr><th>option</th><th>cost</th></tr></thead>
+              <tbody>
+                <tr><td>A</td><td>1</td></tr>
+                <tr><td>B</td><td>2</td></tr>
+              </tbody>
+            </table>
+            <p>Sources:</p>
+            <div data-testid="web-search-results">
+              <a href="https://example.com/docs">Example docs</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

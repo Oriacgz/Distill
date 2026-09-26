@@ -1,0 +1,40 @@
+{
+  "name": "@aice/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/model.ts",
+    "./select": "./src/select.ts",
+    "./tokens": "./src/tokens.ts",
+    "./export/pdf-payload": "./src/export/pdf-payload.ts",
+    "./export/zip": "./src/export/zip.ts",
+    "./export/md": "./src/export/md.ts",
+    "./export/txt": "./src/export/txt.ts",
+    "./export/json": "./src/export/json.ts",
+    "./export/csv": "./src/export/csv.ts",
+    "./export/filename": "./src/export/filename.ts",
+    "./export/irs-md": "./src/export/irs-md.ts",
+    "./export/html": "./src/export/html.ts",
+    "./export/instructions": "./src/export/instructions.ts",
+    "./irs/chunker": "./src/irs/chunker.ts",
+    "./irs/prune": "./src/irs/prune.ts",
+    "./irs/aku": "./src/irs/aku.ts",
+    "./irs/state": "./src/irs/state.ts",
+    "./irs/budget": "./src/irs/budget.ts",
+    "./irs/xml": "./src/irs/xml.ts",
+    "./irs/engine": "./src/irs/engine.ts",
+    "./irs/analytics": "./src/irs/analytics.ts"
+  },
+  "scripts": {
+    "bench": "node src/bench.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "fflate": "^0.8.2",
+    "js-tiktoken": "^1.0.0",
+    "marked": "^16.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}

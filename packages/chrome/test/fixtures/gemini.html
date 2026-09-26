@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+  <head>
+    <title>Gemini fixture conversation</title>
+  </head>
+  <body>
+    <main>
+      <chat-window>
+        <user-query data-message-id="g1">
+          <div class="markdown-prompt">Write a python function that reverses a string.</div>
+        </user-query>
+        <model-response data-message-id="g2">
+          <model-thoughts>Thinking about slicing and the reversed() builtin.</model-thoughts>
+          <message-content>
+            <div class="markdown">
+              <p>Sure, here is the reversal function.</p>
+              <pre><code class="language-python">def reverse(s: str) -&gt; str:
+    return s[::-1]</code></pre>
+              <p>And a comparison table:</p>
+              <table>
+                <thead><tr><th>method</th><th>speed</th></tr></thead>
+                <tbody>
+                  <tr><td>slicing</td><td>fast</td></tr>
+                  <tr><td>reversed()</td><td>fast</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </message-content>
+        </model-response>
+        <user-query data-message-id="g3">
+          <div class="markdown-prompt">Now do it in javascript.</div>
+        </user-query>
+        <model-response data-message-id="g4">
+          <message-content>
+            <div class="markdown">
+              <p>Here is the javascript version:</p>
+              <pre><code class="language-javascript">const reverse = (s) =&gt; [...s].reverse().join('');</code></pre>
+            </div>
+          </message-content>
+        </model-response>
+      </chat-window>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+  <head>
+    <title>ChatGPT virtualized fixture</title>
+    <style>
+      body, html { margin: 0; height: 100%; }
+      main { height: 100vh; overflow: hidden; }
+      #scroller { height: 100%; overflow-y: auto; }
+      article { padding: 24px 12px; }
+      .filler { height: 400px; background: #f6f6f6; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div id="scroller">
+        <article data-message-author-role="user" data-message-id="m1">
+          <div class="whitespace-pre-wrap">First user question about the setup.</div>
+          <div class="filler"></div>
+        </article>
+        <article data-message-author-role="assistant" data-message-id="m2">
+          <div class="markdown"><p>First assistant answer with detail.</p></div>
+          <div class="filler"></div>
+        </article>
+        <article data-message-author-role="user" data-message-id="m3">
+          <div class="whitespace-pre-wrap">Second user question.</div>
+          <div class="filler"></div>
+        </article>
+        <article data-message-author-role="assistant" data-message-id="m4">
+          <div class="markdown"><p>Second assistant answer.</p></div>
+          <div class="filler"></div>
+        </article>
+        <article data-message-author-role="user" data-message-id="m5">
+          <div class="whitespace-pre-wrap">Third user question.</div>
+          <div class="filler"></div>
+        </article>
+        <article data-message-author-role="assistant" data-message-id="m6">
+          <div class="markdown"><p>Third assistant answer.</p></div>
+          <div class="filler"></div>
+        </article>
+      </div>
+    </main>
+    <script>
+      // Simulate ChatGPT's virtualized list: turns far outside the viewport are
+      // unmounted (removed from the DOM) but keep a fixed-height spacer so the
+      // scroll geometry stays stable — the real site does exactly this with
+      // virtuoso. Re-mounted turns appear as EMPTY SHELLS first and hydrate a
+      // beat later, which is the real-site behavior that produced blank rows.
+      const scroller = document.getElementById('scroller');
+      const spacers = new Map();
+      const originals = new Map();
+      for (const el of scroller.querySelectorAll('article[data-message-author-role]')) {
+        originals.set(el.dataset.messageId, el.cloneNode(true));
+      }
+      function sweep() {
+        const top = scroller.scrollTop - 800;
+        const bottom = scroller.scrollTop + scroller.clientHeight + 800;
+        for (const el of [...scroller.querySelectorAll('article[data-message-author-role]')]) {
+          const inRange = el.offsetTop + el.offsetHeight > top && el.offsetTop < bottom;
+          const id = el.dataset.messageId;
+          if (!inRange && !spacers.has(id)) {
+            const spacer = document.createElement('div');
+            spacer.style.height = el.offsetHeight + 'px';
+            spacer.dataset.spacerFor = id;
+            spacers.set(id, spacer);
+            scroller.replaceChild(spacer, el);
+          }
+        }
+        for (const [id, spacer] of [...spacers]) {
+          if (spacer.offsetTop + spacer.offsetHeight > top && spacer.offsetTop < bottom) {
+            // Re-mount as an empty shell; hydrate with real content one beat later.
+            const shell = originals.get(id).cloneNode(false);
+            scroller.replaceChild(shell, spacer);
+            spacers.delete(id);
+            setTimeout(() => {
+              if (shell.isConnected) shell.replaceChildren(...originals.get(id).cloneNode(true).childNodes);
+            }, 90);
+          }
+        }
+      }
+      scroller.addEventListener('scroll', sweep, { passive: true });
+      window.aiceSweep = sweep;
+    </script>
+  </body>
+</html>

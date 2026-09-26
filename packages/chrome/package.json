@@ -1,0 +1,14 @@
+{
+  "name": "@aice/chrome",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@aice/core": "workspace:*",
+    "@types/chrome": "^0.1.0",
+    "@types/node": "^24.0.0",
+    "happy-dom": "^18.0.1",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}

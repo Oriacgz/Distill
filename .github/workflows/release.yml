@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-node@cdca7365112d282aad3e7c4f6b6d1a5b7b0f1b7c # v4.4.0
+        with:
+          node-version: 24
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        # version comes from package.json "packageManager" (pnpm@10.12.1)
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium --with-deps
+
+      # Never package a red build: the full gate runs before the zip is cut.
+      - name: Full check (typecheck + lint + knip + build + test + e2e)
+        run: pnpm check
+
+      - name: Package release zip
+        run: pnpm package
+
+      - name: Compute checksum
+        id: sha
+        run: |
+          ZIP=$(ls release/*.zip)
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$ZIP" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-zip
+          path: release/*.zip
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@c062e08bd532815e2082a2b16a1a0bb9f26c4c34 # v2.4.1
+        with:
+          body: |
+            Store-ready extension zip for ${{ github.ref_name }}.
+
+            - sha256: `${{ steps.sha.outputs.sha256 }}`
+            - Built by the full gate (`pnpm check`: typecheck, lint, knip, gzip budgets, unit tests, e2e).
+
+            Install: unzip, then load the extracted folder via `chrome://extensions` → Developer mode → **Load unpacked**.
+          files: release/*.zip

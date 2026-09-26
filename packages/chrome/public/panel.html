@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>AI Chat Exporter</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <!-- Header -->
+    <header>
+      <button id="load" type="button" class="icon-btn" title="Load conversation">
+        <svg width="15" height="15" viewBox="0 0 15 15" fill="currentColor" aria-hidden="true">
+          <rect x="1" y="1" width="3.5" height="13" rx="1" opacity=".45"/>
+          <rect x="6" y="1" width="8" height="13" rx="1"/>
+        </svg>
+      </button>
+      <h1>Select Items</h1>
+      <button id="compact" type="button" class="header-btn" title="Compact for AI">Compact</button>
+      <button id="history-btn" type="button" class="header-btn" title="Saved exports history">History</button>
+      <button id="batch-btn" type="button" class="header-btn" title="Export every supported tab with the current format">Export All</button>
+      <button id="save-xml" type="button" class="header-btn hidden" title="Download the compacted XML file">Save XML</button>
+      <button id="copy-xml" type="button" class="header-btn hidden" title="Copy compacted XML to clipboard">Copy XML</button>
+      <button id="drawer-toggle" type="button" class="link-btn" aria-expanded="false">Feedback</button>
+    </header>
+
+    <!-- Status hint -->
+    <div id="hint-bar"><span id="status" aria-live="polite">Open a Claude.ai or ChatGPT conversation tab first.</span></div>
+    <!-- 3.1: danger-colored, dismissible error banner; success stays on the status line. -->
+    <div id="error-banner" class="error-banner hidden" aria-live="polite" role="alert">
+      <span id="error-banner-text"></span>
+      <button id="error-banner-dismiss" type="button" class="error-banner-dismiss" aria-label="Dismiss error">✕</button>
+    </div>
+    <div id="trim-diff" class="trim-diff hidden"></div>
+    <div id="batch-results" class="batch-results hidden"></div>
+    <button id="batch-cancel-btn" type="button" class="header-btn batch-cancel hidden" title="Stop the batch after the current tab">Cancel batch</button>
+
+    <!-- Filter tabs -->
+    <nav class="filter-bar" aria-label="Message filters">
+      <button id="all-btn" class="filter-btn active" data-filter="all">All</button>
+      <button id="user-btn" class="filter-btn" data-filter="user">Human</button>
+      <button id="assistant-btn" class="filter-btn" data-filter="assistant">Assistant</button>
+      <button id="none" class="filter-btn" data-filter="none">None</button>
+      <button id="invert-btn" class="filter-btn" data-filter="invert">Invert</button>
+    </nav>
+
+    <!-- Loading progress bar -->
+    <div id="bar-wrap" role="progressbar" aria-label="Loading progress">
+      <div id="bar"></div>
+    </div>
+
+    <!-- Virtualized message list -->
+    <div id="list" role="listbox" aria-label="Messages" aria-multiselectable="true" tabindex="0">
+      <!-- 3.2: shown only while no conversation is loaded (list.ts toggles it). -->
+      <div id="list-empty" class="list-empty hidden">Open a conversation, then press Load</div>
+    </div>
+
+    <!-- Bottom bar -->
+    <div class="bottom-bar">
+      <div class="bottom-count">
+        <label class="toggle-all" title="Select / deselect all">
+          <input type="checkbox" id="all" checked />
+          <span id="counter">0 of 0</span>
+        </label>
+        <button id="expand-toggle" type="button" class="link-btn">Expand</button>
+        <div class="spacer"></div>
+        <button id="settings-btn" type="button" class="icon-btn" title="Settings" aria-label="Settings">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+            <path d="M8 4.75a3.25 3.25 0 1 0 0 6.5 3.25 3.25 0 0 0 0-6.5zM9.5 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0z"/>
+            <path d="M6.5 1a1 1 0 0 0-.96.73l-.33 1.16a5.5 5.5 0 0 0-1.19.69l-1.15-.41a1 1 0 0 0-1.2.53L.64 5.4a1 1 0 0 0 .25 1.3l.97.74c-.04.28-.06.57-.06.86s.02.58.06.86l-.97.74a1 1 0 0 0-.25 1.3l1.03 1.7a1 1 0 0 0 1.2.53l1.15-.41c.36.27.76.5 1.19.69l.33 1.16a1 1 0 0 0 .96.73h2.06a1 1 0 0 0 .96-.73l.33-1.16c.43-.19.83-.42 1.19-.69l1.15.41a1 1 0 0 0 1.2-.53l1.03-1.7a1 1 0 0 0-.25-1.3l-.97-.74c.04-.28.06-.57.06-.86s-.02-.58-.06-.86l.97-.74a1 1 0 0 0 .25-1.3L14.33 3.7a1 1 0 0 0-1.2-.53l-1.15.41a5.5 5.5 0 0 0-1.19-.69L10.46 1.73A1 1 0 0 0 9.5 1H6.5z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="bottom-actions">
+        <button id="cancel-btn" type="button" class="btn-cancel">CANCEL</button>
+        <div class="split-btn accent-split">
+          <button id="format-label-btn" type="button" class="split-main">MARKDOWN</button>
+          <button id="format-menu-btn" type="button" class="split-chevron" aria-haspopup="true" aria-expanded="false" title="Choose format">
+            <svg width="9" height="6" viewBox="0 0 9 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M.5.8l4 4 4-4"/></svg>
+          </button>
+        </div>
+        <button id="export-btn" type="button" class="primary-btn" data-format="md">EXPORT</button>
+      </div>
+    </div>
+
+    <!-- Format dropdown menu -->
+    <div id="format-menu" class="dropdown-menu hidden" role="menu">
+      <button class="menu-item active" data-menu-format="md"   role="menuitem">Markdown</button>
+      <button class="menu-item" data-menu-format="txt"         role="menuitem">Plain Text</button>
+      <button class="menu-item" data-menu-format="json"        role="menuitem">JSON</button>
+      <button class="menu-item" data-menu-format="csv"         role="menuitem">CSV</button>
+      <button class="menu-item" data-menu-format="zip"         role="menuitem">All Formats (ZIP)</button>
+      <button class="menu-item" data-menu-format="pdf"         role="menuitem">PDF (layout server)</button>
+      <button class="menu-item" data-menu-format="irs-xml"    role="menuitem">Compacted XML (IRS)</button>
+      <button class="menu-item" data-menu-format="irs-md"     role="menuitem">Compacted Markdown (IRS)</button>
+      <button class="menu-item" data-menu-format="html"       role="menuitem">HTML (styled)</button>
+      <button class="menu-item" data-menu-format="instructions" role="menuitem">Project Instructions</button>
+      <button class="menu-item" id="copy-item"                role="menuitem">Copy to Clipboard</button>
+    </div>
+
+    <!-- Settings view -->
+    <div id="settings-view" class="settings-page hidden" role="region" aria-label="Export Settings">
+      <div class="settings-header">
+        <h2>Export Settings</h2>
+        <div class="settings-header-actions">
+          <button id="settings-feedback-btn" type="button" class="header-outline-btn">Feedback</button>
+          <button id="settings-close-btn" type="button" class="icon-btn close-btn" title="Back to messages">✕</button>
+        </div>
+      </div>
+
+      <div class="settings-scroll-area">
+        <!-- Section 1: Common settings -->
+        <div class="settings-section-title">
+          <span class="info-bubble">ⓘ</span> Common settings.
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Show / Hide Export Buttons</span>
+          <label class="claude-switch">
+            <input type="checkbox" id="setting-show-buttons" checked />
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Auto Close Selector</span>
+          <input type="checkbox" id="setting-auto-close" class="claude-check" />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">
+            Filename Format <span class="info-bubble" title="Preset for exported file names; Custom Part adds a prefix segment">ⓘ</span> <span class="badge-new">new</span>
+          </span>
+          <select id="setting-filename-format" class="settings-select">
+            <option value="custom-title">{Custom Part}-{Conversation Title}</option>
+            <option value="title">{Conversation Title}</option>
+            <option value="date-title">{Date}-{Conversation Title}</option>
+          </select>
+        </div>
+
+        <div class="settings-item settings-sub-item">
+          <span class="settings-item-label sub-label">Custom Part</span>
+          <input type="text" id="setting-custom-part" class="settings-text-input" value="Claude" />
+        </div>
+
+        <div class="settings-item settings-sub-item">
+          <span class="settings-item-label sub-label">Preview</span>
+          <span id="filename-preview" class="filename-preview" aria-live="polite"></span>
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">
+            Download Location <span class="info-bubble" title="System download directory">ⓘ</span>
+          </span>
+          <a href="#" id="setting-open-download-settings" class="blue-link">Open Settings</a>
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Artifacts Content</span>
+          <input type="checkbox" id="opt-artifacts" class="claude-check" checked />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Thought Process</span>
+          <input type="checkbox" id="opt-thinking" class="claude-check" checked />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Tool Steps</span>
+          <input type="checkbox" id="opt-tool" class="claude-check" checked />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Web Search Sources</span>
+          <input type="checkbox" id="opt-sources" class="claude-check" checked />
+        </div>
+
+        <!-- Section 2: Settings for non-PDF export types -->
+        <div class="settings-section-title">
+          <span class="info-bubble">ⓘ</span> Settings for non-PDF export types.
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Content Title</span>
+          <input type="checkbox" id="opt-content-title" class="claude-check" checked />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">
+            Conversation Link <span class="info-bubble" title="Adds the conversation URL to Markdown front matter and the styled-HTML header">ⓘ</span>
+          </span>
+          <input type="checkbox" id="opt-conversation-link" class="claude-check" checked />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">
+            Message Timestamps <span class="info-bubble" title="Adds HH:MM times next to each role heading (md/txt/csv/html) — only where the host exposes them">ⓘ</span>
+          </span>
+          <input type="checkbox" id="opt-timestamps" class="claude-check" checked />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Date &amp; Time</span>
+          <div class="date-time-selects">
+            <select id="setting-date-format" class="settings-select-sm">
+              <option value="mdy">Month/Day/Yr</option>
+              <option value="ymd">Year-Month-Day</option>
+              <option value="dmy">Day/Month/Year</option>
+            </select>
+            <select id="setting-time-format" class="settings-select-sm">
+              <option value="24h">24h</option>
+              <option value="12h">12h</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">
+            Copy to Clipboard <span class="info-bubble" title="When on, EXPORT copies to the clipboard (text formats) instead of downloading">ⓘ</span>
+          </span>
+          <input type="checkbox" id="setting-copy-clipboard" class="claude-check" />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">
+            Embed images (Markdown only) <span class="info-bubble" title="Embed base64 images into Markdown">ⓘ</span>
+          </span>
+          <input type="checkbox" id="opt-images" class="claude-check" />
+        </div>
+
+        <!-- Section 3: Advanced & Compaction -->
+        <hr class="settings-divider" />
+
+        <div class="settings-section-title">
+          <span class="info-bubble">ⓘ</span> Document & System.
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Theme</span>
+          <select id="opt-theme" class="settings-select">
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+            <option value="system">System</option>
+          </select>
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Margins (mm)</span>
+          <input id="opt-margins" type="number" min="5" max="50" class="settings-text-input-sm" />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Table of contents</span>
+          <input id="opt-toc" type="checkbox" class="claude-check" />
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Auto scroll-load</span>
+          <input id="lazy" type="checkbox" class="claude-check" checked />
+        </div>
+
+        <hr class="settings-divider" />
+
+        <div class="settings-section-title">
+          <span class="info-bubble">ⓘ</span> Token analytics (estimates, computed on your device).
+        </div>
+        <div class="analytics-card">
+          <div class="analytics-card-head">
+            <span>Usage &amp; cost estimate</span>
+            <button id="analytics-refresh" type="button" class="header-btn">Refresh</button>
+          </div>
+          <div id="analytics-section" class="analytics-section">
+            <p class="history-empty">Load a conversation to see token analytics.</p>
+          </div>
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">Verification panel</span>
+          <input id="opt-verify" type="checkbox" class="claude-check" />
+        </div>
+
+        <div class="settings-item settings-sub-item">
+          <span class="settings-item-label sub-label">Token budget presets</span>
+          <div class="budget-chips" role="group" aria-label="Token budget presets">
+            <button type="button" class="budget-chip" data-budget="1000">~1k</button>
+            <button type="button" class="budget-chip" data-budget="3000">~3k</button>
+            <button type="button" class="budget-chip" data-budget="5000">~5k</button>
+            <button type="button" class="budget-chip" data-budget="10000">~10k</button>
+          </div>
+        </div>
+
+        <div class="settings-item">
+          <span class="settings-item-label">
+            Filename Template <span class="info-bubble" title="Placeholders: {title} {date} {time} {source}">ⓘ</span>
+          </span>
+          <input type="text" id="opt-filename-template" class="settings-text-input" placeholder="{title}" />
+        </div>
+
+        <hr class="settings-divider" />
+
+        <div class="settings-section-title">
+          <span class="info-bubble" title="PDF is the only network-dependent format: the payload is encrypted client-side (AES-256-GCM + RSA-OAEP) and sent over TLS to the service you configure. Leave blank to keep PDF disabled.">ⓘ</span>
+          PDF service (optional).
+        </div>
+        <div class="settings-item settings-warning" role="note">
+          The bundled endpoint is a placeholder — point it at your own layout service before exporting PDF.
+        </div>
+        <div class="settings-item">
+          <span class="settings-item-label">Endpoint (HTTPS)</span>
+          <input type="text" id="opt-pdf-endpoint" class="settings-text-input pdf-endpoint-input" placeholder="https://…" spellcheck="false" />
+        </div>
+        <div class="settings-item">
+          <span class="settings-item-label">Server public JWK</span>
+          <textarea id="opt-pdf-jwk" class="settings-text-input pdf-jwk-input" rows="3" placeholder='{ "kty": "RSA", "n": … }' spellcheck="false"></textarea>
+        </div>
+
+        <hr class="settings-divider" />
+
+        <!-- 3.6: version + changelog footer. Version is stamped from manifest.json at boot. -->
+        <div class="about-footer">
+          <span id="about-version">Distill</span>
+          <a href="#" id="about-changelog" class="blue-link">Changelog</a>
+        </div>
+
+        <input id="opt-w" type="hidden" />
+        <input id="opt-s" type="hidden" />
+        <input id="opt-budget" type="hidden" />
+      </div>
+    </div>
+
+    <!-- E1: History view (overlay) -->
+    <div id="history-view" class="history-overlay hidden" role="region" aria-label="Export history">
+      <div class="history-card">
+        <div class="history-header">
+          <h2>Saved exports</h2>
+          <button id="history-close-btn" type="button" class="icon-btn close-btn" title="Close history">✕</button>
+        </div>
+        <div id="history-body"></div>
+      </div>
+    </div>
+
+    <!-- Conflict resolution dialog -->
+    <div id="conflict-dialog" class="hidden" role="dialog" aria-modal="true" aria-labelledby="conflict-title">
+      <div class="dialog-card">
+        <h2 id="conflict-title">Resolve conflicting statements</h2>
+        <p>The conversation contradicts itself on these keys. Pick the path that should count as active.</p>
+        <div id="conflict-list"></div>
+        <div class="dialog-actions">
+          <button id="conflict-cancel" type="button">Cancel</button>
+          <button id="conflict-ok" type="button" class="primary">Use selected</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- PDF opt-in dialog -->
+    <div id="pdf-dialog" class="hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-title">
+      <div class="dialog-card">
+        <h2 id="pdf-title">PDF is the only online format</h2>
+        <p>Every other format is produced entirely on your device. PDF layout runs on a configured service: your encrypted conversation payload leaves the browser over TLS.</p>
+        <label><input id="pdf-remember" type="checkbox" /> Don't ask again</label>
+        <div class="dialog-actions">
+          <button id="pdf-no"  type="button">Cancel</button>
+          <button id="pdf-yes" type="button" class="primary">Send encrypted</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

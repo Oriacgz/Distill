@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+  <head>
+    <title>ChatGPT fixture conversation</title>
+  </head>
+  <body>
+    <main>
+      <article data-message-author-role="user" data-message-id="m1">
+        <div class="whitespace-pre-wrap">Write a python function that adds two numbers.</div>
+      </article>
+      <article data-message-author-role="assistant" data-message-id="m2">
+        <div class="markdown">
+          <p>Sure, here it is.</p>
+          <pre><code class="language-python">def add(a, b):
+    return a + b</code></pre>
+          <p>And a table:</p>
+          <table>
+            <thead><tr><th>op</th><th>result</th></tr></thead>
+            <tbody>
+              <tr><td>1+2</td><td>3</td></tr>
+              <tr><td>2+3</td><td>5</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+      <article data-message-author-role="user" data-message-id="m3">
+        <div class="whitespace-pre-wrap">Now write the same in typescript.</div>
+      </article>
+      <article data-message-author-role="assistant" data-message-id="m4">
+        <div class="markdown">
+          <p>Here is the typescript version:</p>
+          <pre><code class="language-typescript">export function add(a: number, b: number): number {
+  return a + b;
+}</code></pre>
+        </div>
+      </article>
+    </main>
+  </body>
+</html>

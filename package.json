@@ -1,0 +1,33 @@
+{
+  "name": "Distill",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.12.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p packages/core && tsc -p packages/chrome",
+    "lint": "eslint .",
+    "knip": "knip",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "bench": "node packages/core/src/bench.ts",
+    "package": "node scripts/package.mjs",
+    "check": "npm run typecheck && npm run lint && npm run knip && npm run build && npm run test && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.53.0",
+    "@types/node": "^24.0.0",
+    "happy-dom": "^18.0.1",
+    "esbuild": "^0.25.5",
+    "eslint": "^9.30.0",
+    "eslint-import-resolver-typescript": "^4.4.0",
+    "eslint-plugin-import": "^2.32.0",
+    "knip": "^5.60.0",
+    "typescript": "^5.9.0",
+    "typescript-eslint": "^8.35.0",
+    "vitest": "^3.2.0"
+  }
+}
