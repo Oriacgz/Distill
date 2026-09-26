@@ -71,7 +71,7 @@ end.writeUInt32LE(centralSize, 12);
 end.writeUInt32LE(offset, 16);
 
 await mkdir('release', { recursive: true });
-const zipPath = join('release', `ai-chat-exporter-${version}.zip`);
+const zipPath = join('release', `distill-${version}.zip`);
 const zip = Buffer.concat([...locals, ...centrals, end]);
 await writeFile(zipPath, zip);
 

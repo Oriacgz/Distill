@@ -42,7 +42,7 @@ The quality-of-life release: full four-host batch export, batch cancel with per-
 
 ### Release artifact
 
-- `release/ai-chat-exporter-2.2.0.zip` — see the checksum printed by `pnpm package`.
+- `release/distill-2.2.0.zip` — see the checksum printed by `pnpm package`. (Artifact renamed from `ai-chat-exporter-…` to match the product name.)
 - Install: unzip, then `chrome://extensions` → Developer mode → **Load unpacked** → select the extracted folder.
 
 ## [2.1.0] — 2026-09-26
