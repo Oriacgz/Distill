@@ -1,9 +1,10 @@
 import type { Conversation } from '@aice/core';
 import { download } from './download.ts';
 import { filteredMessages } from '@aice/core/export/options';
+import { partToTxt } from '@aice/core/export/txt';
 import { exportFilename } from '@aice/core/export/filename';
 import { getState, setState, selectedConversation } from './store.ts';
-import type { IrsRequest, IrsResponse, Progress } from '../protocol.ts';
+import type { IrsRequest, IrsResponse, Progress, ReviewItem } from '../protocol.ts';
 import { recordTrim } from './trim.ts';
 
 type CompactionResult = Extract<IrsResponse, { type: 'done' }>;
@@ -20,6 +21,7 @@ export function runCompaction(
   signal: AbortSignal,
   onProgress?: (progress: Progress) => void,
   cancelBatch?: () => void,
+  review = false,
 ): Promise<CompactionResult> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
@@ -57,13 +59,20 @@ export function runCompaction(
           if (choices === null) fail(new Error(cancelBatch !== undefined ? 'Skipped unresolved chat.' : 'Compaction cancelled.'));
           else send({ type: 'resolve', choices });
         });
+      } else if (data.type === 'review') {
+        clearTimeout(timer);
+        void showReview(data.items, conversation, signal).then((pinnedIds) => {
+          if (!active) return;
+          if (pinnedIds === null) fail(new Error('Compaction cancelled.'));
+          else send({ type: 'fit', pinnedIds });
+        });
       }
     };
-    send({ type: 'start', conversation, budgetTokens });
+    send({ type: 'start', conversation, budgetTokens, review });
   });
 }
 
-export async function compact(): Promise<string> {
+export async function compact(review = false): Promise<string> {
   const { conversation: snapshot, selection, settings } = getState();
   const conversation = selectedConversation();
   if (conversation === null || conversation.messages.length === 0) {
@@ -75,7 +84,8 @@ export async function compact(): Promise<string> {
   setState({ busy: 'compact', status: 'Compacting…', progress: { done: 0, total: 4 } });
   try {
     const input = { ...conversation, messages: filteredMessages(conversation, settings) };
-    const result = await runCompaction(input, settings.tokenBudget, controller.signal, (progress) => setState({ progress }));
+    const result = await runCompaction(input, settings.tokenBudget, controller.signal,
+      (progress) => setState({ progress }), undefined, review);
     const current = getState();
     if (current.conversation !== snapshot || current.selection.join(',') !== selection.join(',') ||
       (['tokenBudget', 'includeThinking', 'includeToolUse', 'includeArtifacts'] as const)
@@ -95,6 +105,62 @@ export async function compact(): Promise<string> {
       setState({ busy: null, progress: null });
     }
   }
+}
+
+function showReview(items: ReviewItem[], input: Conversation, signal: AbortSignal): Promise<string[] | null> {
+  const dialog = document.querySelector<HTMLDialogElement>('#compaction-review-dialog');
+  const list = document.getElementById('compaction-review-items');
+  if (dialog === null || list === null || signal.aborted) return Promise.resolve(null);
+  list.replaceChildren();
+  const pins = new Map<HTMLInputElement, string>();
+  const rows = document.createDocumentFragment();
+  for (const item of items) {
+    const row = document.createElement('article');
+    row.className = 'compaction-review-item';
+    const text = document.createElement('p');
+    text.textContent = item.statement;
+    const status = document.createElement('small');
+    status.textContent = item.kind + ' · ' + item.trim;
+    row.append(status, text);
+    if (item.kind !== 'rule') {
+      const label = document.createElement('label');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      label.append(checkbox, ' Pin item');
+      row.append(label);
+      pins.set(checkbox, item.id);
+    }
+    const source = item.turn === undefined ? undefined : input.messages[item.turn - 1];
+    if (source !== undefined) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Source message ' + item.turn + ' · ' + source.role;
+      details.append(summary);
+      details.addEventListener('toggle', () => {
+        if (!details.open || details.childElementCount > 1) return;
+        const transcript = document.createElement('pre');
+        transcript.textContent = source.parts.map(partToTxt).join('\n');
+        details.append(transcript);
+      });
+      row.append(details);
+    }
+    rows.append(row);
+  }
+  if (items.length === 0) rows.append('No rules, decisions, or requirements were found.');
+  list.append(rows);
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((resolve) => {
+    const abort = (): void => dialog.close('cancel');
+    signal.addEventListener('abort', abort, { once: true });
+    dialog.addEventListener('close', () => {
+      signal.removeEventListener('abort', abort);
+      const result = dialog.returnValue === 'apply' && !signal.aborted
+        ? [...pins].flatMap(([checkbox, id]) => checkbox.checked ? [id] : []) : null;
+      list.replaceChildren();
+      resolve(result);
+    }, { once: true });
+  });
 }
 
 function chooseConflicts(conflicts: Conflict[], signal: AbortSignal, cancelBatch?: () => void): Promise<Record<string, string> | null> {

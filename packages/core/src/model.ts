@@ -57,6 +57,7 @@ export interface TrimmedItem {
 
 export interface CompiledStateGraph {
   readonly constraints: Map<string, string>;
+  readonly constraintSources?: ReadonlyMap<string, number>;
   readonly decisions: AtomicKnowledgeUnit[];
   readonly codeAssets: Map<string, CodeAssetAKU>;
   readonly requirements: AtomicKnowledgeUnit[];

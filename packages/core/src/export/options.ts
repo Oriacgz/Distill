@@ -9,6 +9,7 @@ export interface ExportOptions {
   includeImages: boolean;
   /** HTML embeds existing raster data URLs and omits remote images in offline mode. */
   offlineHtml?: boolean;
+  printLayout?: boolean;
   /** Document heading / title line (Markdown `#`, txt first line, HTML `<h1>`). */
   includeTitle: boolean;
   /** 2.5: styled-HTML color scheme; PDF already carries its own `theme`. */
@@ -31,7 +32,7 @@ export const defaultExportOptions: ExportOptions = {
   includeTimestamps: false,
 };
 
-const keeps: Record<Exclude<keyof ExportOptions, 'includeTitle' | 'colorScheme' | 'includeConversationLink' | 'includeTimestamps' | 'offlineHtml'>, string> = {
+const keeps: Record<Exclude<keyof ExportOptions, 'includeTitle' | 'colorScheme' | 'includeConversationLink' | 'includeTimestamps' | 'offlineHtml' | 'printLayout'>, string> = {
   includeThinking: 'thinking',
   includeToolUse: 'toolUse',
   includeSearchSources: 'searchSource',
@@ -40,7 +41,7 @@ const keeps: Record<Exclude<keyof ExportOptions, 'includeTitle' | 'colorScheme' 
 };
 
 /** Part-kind toggles only — the rest are document-level flags, not part filters. */
-type PartToggle = Exclude<keyof ExportOptions, 'includeTitle' | 'colorScheme' | 'includeConversationLink' | 'includeTimestamps' | 'offlineHtml'>;
+type PartToggle = Exclude<keyof ExportOptions, 'includeTitle' | 'colorScheme' | 'includeConversationLink' | 'includeTimestamps' | 'offlineHtml' | 'printLayout'>;
 
 /** 2.6: HH:MM suffix for message timestamps (24h, local time of the ISO stamp). */
 export function timestampOf(iso: string | undefined): string {

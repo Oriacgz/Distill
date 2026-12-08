@@ -11,6 +11,8 @@ export interface HistoryViewCallbacks {
   onDelete(key: string): Promise<void> | void;
   /** 2.3: remove every entry (two-step confirm in the view). */
   onClearAll(): Promise<void> | void;
+  onBackup?(): Promise<void>;
+  onRestore?(file: File): Promise<string>;
 }
 
 export function formatHistoryDate(iso: string): string {
@@ -56,7 +58,44 @@ export function initHistoryView(
   headRow.append(search, clearAll);
   const list = document.createElement('div');
   list.id = 'history-list';
-  container.append(headRow, list);
+  container.append(headRow);
+  if (cb.onBackup !== undefined && cb.onRestore !== undefined) {
+    const backup = document.createElement('button');
+    backup.type = 'button';
+    backup.className = 'header-btn';
+    backup.textContent = 'Back up history';
+    const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.className = 'header-btn';
+    restore.textContent = 'Restore backup';
+    const input = document.createElement('input');
+    input.id = 'history-restore-file';
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.hidden = true;
+    const feedback = document.createElement('p');
+    feedback.setAttribute('role', 'status');
+    const actions = document.createElement('div');
+    actions.className = 'conversation-tool-actions';
+    actions.append(backup, restore, input);
+    container.append(actions, feedback);
+    const reportError = (error: unknown): void => { feedback.textContent = String(error); };
+    backup.addEventListener('click', () => {
+      void cb.onBackup?.().then(() => { feedback.textContent = 'History backup downloaded.'; }, reportError);
+    });
+    restore.addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+      const file = input.files?.[0];
+      input.value = '';
+      if (file === undefined) return;
+      restore.disabled = true;
+      void cb.onRestore?.(file).then((result) => {
+        feedback.textContent = result;
+        return render();
+      }, reportError).finally(() => { restore.disabled = false; });
+    });
+  }
+  container.append(list);
 
   let renderSequence = 0;
   const render = async (): Promise<void> => {
@@ -89,7 +128,7 @@ export function initHistoryView(
       main.append(title, meta);
       main.addEventListener('click', () => {
         // Load-back: into the panel state, with everything selected.
-        setState({ conversation: e.conversation, source: e.conversation.source, selection: e.conversation.messages.map((_, i) => i) });
+        setState({ conversation: e.conversation, capture: undefined, source: e.conversation.source, selection: e.conversation.messages.map((_, i) => i) });
         setState({ status: `${e.conversation.messages.length} messages from history · ${e.conversation.source}` });
         cb.onLoad(e.conversation);
       });

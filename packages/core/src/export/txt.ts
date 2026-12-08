@@ -2,7 +2,7 @@
 import type { Conversation, Part } from '../model.ts';
 import { filteredMessages, timestampOf, type ExportOptions } from './options.ts';
 
-function partToTxt(p: Part): string {
+export function partToTxt(p: Part): string {
   switch (p.kind) {
     case 'text':
       return p.text;

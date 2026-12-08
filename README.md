@@ -4,11 +4,11 @@
 
 **AI Chat Exporter — local-first export & compaction for Claude, ChatGPT, Gemini and Copilot**
 
-[![Version](https://img.shields.io/badge/version-2.5.1-e8754a)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.6.0-e8754a)](CHANGELOG.md)
 [![Chrome](https://img.shields.io/badge/Chrome-116%2B-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/)
 [![Brave](https://img.shields.io/badge/Brave-desktop-FB542B?logo=brave&logoColor=white)](#quick-start)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-34A853)](https://developer.chrome.com/docs/extensions/develop/concepts/manifest-v3)
-[![Tests](https://img.shields.io/badge/tests-181%20unit%20%2B%2019%20e2e-brightgreen)](#development)
+[![Tests](https://img.shields.io/badge/tests-182%20unit%20%2B%2022%20e2e-brightgreen)](#development)
 [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
 
 </div>
@@ -46,7 +46,8 @@ Every platform keeps its own visual identity: the styled HTML export, the on-pag
 | Compacted Markdown (IRS) | None | Same engine, Markdown rendering |
 | Project Instructions | None | `custom-instructions`-style prompt block distilled via IRS |
 | Copy to Clipboard | None | For all text formats, with a characters + token confirmation |
-| PDF | **Opt-in, encrypted** | Only network format — see [Privacy](#privacy--security) |
+| Offline PDF | None | **Preview → Print / Save PDF**, then select **Save as PDF** in the browser’s Print dialog |
+| PDF (layout server) | **Opt-in, encrypted** | Uses your configured layout service |
 
 ## Quick start
 
@@ -72,6 +73,10 @@ For a manual GitHub release, run the project checks, then run `pnpm package`. Op
 5. **History** — each export stores its own snapshot of the selected messages and export options, with resolved XML when available. History keeps up to 200 snapshots. Search, reopen, re-export, or clear them from the History panel. Turn off **Keep export history** to keep new snapshots in memory only while the panel is open.
 6. **Export All** — batch-exports up to 20 supported tabs with the current format and history-loading setting. The results list shows each tab’s capture status. For compaction conflicts, choose a value or skip the chat. **Cancel batch** stops an active capture or compaction and keeps completed exports.
 7. **Token analytics** — in settings: exact o200k token totals, a human/AI split bar, the conversation title, and per-model estimates (tokens **and** dollars to send the conversation as input) against the models people actually use — GPT-5.5 / GPT-5 Mini, Claude Opus / Sonnet 4.6, Gemini 3 Pro / Flash. Computed entirely on your device.
+8. **Find in conversation** — search the loaded messages, jump to a match, or select all matches with up to two surrounding messages on each side.
+9. **Preview and redact** — review capture scope and selected content before export. Apply a case-sensitive literal redaction to the loaded copy. Later exports and history snapshots use that copy. The provider’s conversation and existing history entries stay intact.
+10. **Review compaction** — open source messages and see which items the budget would shorten or remove. Pin individual decisions or requirements before compacting to keep their full text.
+11. **Back up or restore history** — download a versioned JSON backup from **History**. Restore imports new snapshot IDs and skips duplicates. If the library is full, restore leaves existing snapshots in place.
 
 ### Keyboard shortcuts
 
@@ -109,7 +114,7 @@ The development suite checks that a 100k-word prose-heavy fixture fits under 5,0
 ## Privacy & security
 
 - **Markdown, TXT, JSON, CSV, HTML, ZIP, IRS and clipboard are produced entirely on your device** — zero network requests.
-- **PDF is the only network-dependent format**, and only after you explicitly opt in per export. The payload is encrypted client-side (AES-256-GCM with a per-request key, RSA-OAEP-wrapped) and sent over TLS to the layout service *you* configure. The wire format is exactly `{iv, wrappedKey, ciphertext}`.
+- **Layout-server PDF** uses the network only after you explicitly opt in per export. The payload is encrypted client-side (AES-256-GCM with a per-request key, RSA-OAEP-wrapped) and sent over TLS to the layout service *you* configure. The wire format is exactly `{iv, wrappedKey, ciphertext}`. The browser print view works offline and omits remote images.
 - No analytics, no remote code, no `eval`. CSP is `script-src 'self'`.
 - **Conversation Link** controls whether the original URL is included in Markdown, HTML, and JSON. Enable **Offline HTML** to keep embedded raster images and omit remote images so the saved document opens without fetching image URLs.
 - Token analytics and the price table are hard-coded, clearly-labeled estimates — nothing leaves the browser.
@@ -159,7 +164,7 @@ pnpm bench     # performance table
 pnpm package   # release zip + sha256 in release/
 ```
 
-`pnpm check` runs TypeScript, ESLint, Knip, the bundle size checks, **181 unit tests**, and **19 Playwright tests** against the built extension in Chromium. To run the same browser suite in Brave on Windows:
+`pnpm check` runs TypeScript, ESLint, Knip, the bundle size checks, **182 unit tests**, and **22 Playwright tests** against the built extension in Chromium. To run the same browser suite in Brave on Windows:
 
 ```powershell
 pnpm build
@@ -173,7 +178,7 @@ The browser tests use a temporary profile. Adjust the executable path for your B
 ## Limitations
 
 - **Chat sites' DOMs are unofficial and may change at any time.** Selectors are isolated per host precisely so drift is a one-file fix; when a page can't be parsed, the panel says so explicitly instead of failing silently.
-- PDF export requires a configured layout service (endpoint + RSA public key); without it the extension refuses to send anything rather than falling back.
+- Layout-server PDF requires an endpoint and RSA public key. The offline print view uses the browser’s **Save as PDF** destination.
 - The bundled PDF endpoint is a placeholder domain — point it at your own service.
 - Compaction quality depends on the conversation containing recognizable directive/decision/config phrasing.
 

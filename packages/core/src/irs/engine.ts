@@ -17,6 +17,7 @@ export type EngineResult =
       readonly type: 'success';
       readonly xml: string;
       readonly graph: CompiledStateGraph;
+      readonly beforeTrim: CompiledStateGraph;
       readonly tokensIn: number;
       readonly tokensOut: number;
       readonly totalTokensIn: number;
@@ -102,6 +103,7 @@ export function runEngine(
     type: 'success',
     xml: synthesized.xml,
     graph: synthesized.graph,
+    beforeTrim: stateMatrix.graph,
     tokensIn,
     tokensOut: synthesized.tokensOut,
     totalTokensIn: tokensIn,

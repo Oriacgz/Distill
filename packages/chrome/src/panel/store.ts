@@ -2,7 +2,7 @@
 import type { Conversation, Source } from '@aice/core';
 import type { Selection } from '@aice/core/select';
 import { extendSelect, invertSelect, selectAll, selectNone } from '@aice/core/select';
-import type { WireTrimmedItem } from '../protocol.ts';
+import type { CaptureStatus, WireTrimmedItem } from '../protocol.ts';
 
 export type Format = 'md' | 'txt' | 'json' | 'csv' | 'zip' | 'pdf' | 'irs-xml' | 'irs-md' | 'html' | 'instructions';
 
@@ -169,6 +169,7 @@ export function panelSourceTheme(source: Source | 'unknown'): PanelSourceKey {
 
 export interface PanelState {
   conversation: Conversation | null;
+  capture?: CaptureStatus | undefined;
   source: Source | 'unknown';
   selection: Selection;
   status: string;
