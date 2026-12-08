@@ -58,14 +58,17 @@ export function initHistoryView(
   list.id = 'history-list';
   container.append(headRow, list);
 
+  let renderSequence = 0;
   const render = async (): Promise<void> => {
+    const request = ++renderSequence;
     const all = await entries();
+    if (request !== renderSequence) return;
     const visible = searchHistory(all, search.value);
     list.textContent = '';
     if (visible.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'history-empty';
-      empty.textContent = all.length === 0 ? 'No saved conversations yet. Exports are saved here automatically.' : 'No matches.';
+      empty.textContent = all.length === 0 ? 'No exports in this history yet.' : 'No matches.';
       list.append(empty);
       return;
     }
@@ -119,8 +122,12 @@ export function initHistoryView(
   });
   void render();
   // Refresh whenever the panel opens the history view.
+  const overlay = container.closest('#history-view') ?? container;
   const observer = new MutationObserver(() => {
-    if (!container.classList.contains('hidden')) void render();
+    if (!overlay.classList.contains('hidden')) void render();
   });
-  observer.observe(container, { attributes: true, attributeFilter: ['class'] });
+  observer.observe(overlay, { attributes: true, attributeFilter: ['class'] });
+  container.addEventListener('history-saved', () => {
+    if (!overlay.classList.contains('hidden')) void render();
+  });
 }

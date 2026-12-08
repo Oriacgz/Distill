@@ -1373,6 +1373,11 @@ input[type='checkbox'] {
 #conflict-dialog.hidden,
 #pdf-dialog.hidden { display: none; }
 
+#save-xml.hidden,
+#copy-xml.hidden,
+#batch-cancel-btn.hidden,
+#conflict-cancel-batch.hidden { display: none; }
+
 .dialog-card {
   background: var(--surface-2);
   border: 1px solid var(--border);

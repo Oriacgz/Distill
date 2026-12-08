@@ -7,7 +7,7 @@ import type { IrsRequest, IrsResponse } from '../protocol.ts';
 const post = (msg: IrsResponse): void => self.postMessage(msg);
 
 let lastConversation: Conversation | null = null;
-let lastOptions: Omit<EngineOptions, 'jaccardThreshold'> | null = null;
+let lastOptions: EngineOptions | null = null;
 
 async function yieldToLoop(): Promise<void> {
   await new Promise<void>((r) => setTimeout(r, 0));
@@ -18,16 +18,16 @@ self.onmessage = async (e: MessageEvent<IrsRequest>): Promise<void> => {
   try {
     if (req.type === 'start') {
       lastConversation = req.conversation;
-      lastOptions = { windowTokens: req.windowTokens, strideTokens: req.strideTokens, budgetTokens: req.budgetTokens };
+      lastOptions = { budgetTokens: req.budgetTokens };
       post({ type: 'progress', done: 1, total: 4 });
       await yieldToLoop();
 
-      const run = runEngine(req.conversation, { ...lastOptions, jaccardThreshold: 0.6 });
+      const run = runEngine(req.conversation, lastOptions);
       post({ type: 'progress', done: 3, total: 4 });
       await yieldToLoop();
 
-      if (run.type === 'conflict' || run.xml === null) {
-        post({ type: 'conflicts', conflicts: conflictsOf(run.conflictKeys, req.conversation) });
+      if (run.type === 'conflict') {
+        post({ type: 'conflicts', conflicts: run.conflicts });
         return;
       }
       post({
@@ -51,9 +51,9 @@ self.onmessage = async (e: MessageEvent<IrsRequest>): Promise<void> => {
       await yieldToLoop();
 
       // Multi-thread caching: patch choices directly into StateGraphCompiler via runEngine
-      const run = runEngine(lastConversation, { ...lastOptions, jaccardThreshold: 0.6 }, req.choices);
-      if (run.type === 'conflict' || run.xml === null) {
-        post({ type: 'conflicts', conflicts: conflictsOf(run.conflictKeys, lastConversation) });
+      const run = runEngine(lastConversation, lastOptions, req.choices);
+      if (run.type === 'conflict') {
+        post({ type: 'conflicts', conflicts: run.conflicts });
         return;
       }
       post({
@@ -71,18 +71,3 @@ self.onmessage = async (e: MessageEvent<IrsRequest>): Promise<void> => {
     post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
   }
 };
-
-/** Conflict timeline for the verification panel (4.5). */
-function conflictsOf(
-  keys: Record<string, string[]> | string[],
-  c: Conversation,
-): { key: string; history: { value: string; turn: number }[] }[] {
-  void c;
-  if (Array.isArray(keys)) {
-    return keys.map((key) => ({ key, history: [] }));
-  }
-  return Object.entries(keys).map(([key, values]) => ({
-    key,
-    history: values.map((val, idx) => ({ value: val, turn: idx + 1 })),
-  }));
-}

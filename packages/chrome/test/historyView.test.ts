@@ -103,6 +103,6 @@ describe('Phase E1: history view rendering', () => {
 
   it('shows an empty-state message when nothing is stored', async () => {
     const { container } = await mount([]);
-    expect(container.querySelector('.history-empty')?.textContent).toContain('No saved conversations yet');
+    expect(container.querySelector('.history-empty')?.textContent).toContain('No exports in this history yet');
   });
 });

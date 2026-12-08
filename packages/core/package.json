@@ -7,6 +7,7 @@
     ".": "./src/model.ts",
     "./select": "./src/select.ts",
     "./tokens": "./src/tokens.ts",
+    "./export/options": "./src/export/options.ts",
     "./export/pdf-payload": "./src/export/pdf-payload.ts",
     "./export/zip": "./src/export/zip.ts",
     "./export/md": "./src/export/md.ts",

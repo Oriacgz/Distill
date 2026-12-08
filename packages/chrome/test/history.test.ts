@@ -12,10 +12,11 @@ function entry(key: string, exportedAt: string, conversation: Conversation): His
 }
 
 describe('Phase E1: history key', () => {
-  it('is stable for the same source+id, falls back to title for scraped convs', () => {
+  it('uses provider identity and ignores titles and URL query strings', () => {
     expect(historyKey(conv('c1', 'T1', 'x'))).toBe('chat:c1');
-    expect(historyKey(conv('current', 'My chat', 'x'))).toBe('chat:My chat');
-    expect(historyKey({ id: 'current', title: 'My chat', source: 'chatgpt' })).toBe('chatgpt:My chat');
+    expect(historyKey(conv('current', 'My chat', 'x'))).toBeUndefined();
+    expect(historyKey({ id: 'current', url: 'https://chatgpt.com/c/one?ref=test', source: 'chatgpt' }))
+      .toBe('chatgpt:https://chatgpt.com/c/one');
   });
 });
 
@@ -50,17 +51,21 @@ describe('Phase E1: eviction', () => {
   });
 });
 
-describe('Phase E1: HistoryLibrary upsert semantics', () => {
-  it('merges formats across saves of the same conversation and refreshes exportedAt', async () => {
+describe('History snapshots', () => {
+  it('preserves earlier snapshots and keeps XML with the export that created it', async () => {
     const repo = createMemoryRepo();
     const lib = new HistoryLibrary(repo);
     const c = conv('c1', 'My chat', 'hello');
-    await lib.save(c, ['md'], '2026'.length === 4 ? undefined : undefined);
     await lib.save(c, ['irs-xml'], '<xml/>');
+    const subset = { ...c, messages: [] };
+    await lib.save(subset, ['md']);
+    await lib.save({ ...c, id: 'c2' }, ['md']);
     const list = await lib.list();
-    expect(list).toHaveLength(1);
-    expect(list[0]?.formats).toEqual(['md', 'irs-xml']);
-    expect(list[0]?.xml).toBe('<xml/>');
+    expect(list).toHaveLength(3);
+    expect(new Set(list.map((item) => item.key)).size).toBe(3);
+    expect(list.find((item) => item.formats.includes('irs-xml'))?.xml).toBe('<xml/>');
+    expect(list.find((item) => item.conversation.messages.length === 0)?.xml).toBeUndefined();
+    expect(list.filter((item) => item.conversationKey === 'chat:c1')).toHaveLength(2);
   });
 
   it('evicts oldest entries on save beyond the cap', async () => {
@@ -73,7 +78,7 @@ describe('Phase E1: HistoryLibrary upsert semantics', () => {
     expect(list.length).toBe(200);
     // c0 has the strictly smallest (or tie-broken-earliest) timestamp: always evicted.
     // c204 has the largest (or tie-broken-latest): always survives.
-    expect(list.find((e) => e.key === 'chat:c0')).toBeUndefined();
-    expect(list.find((e) => e.key === 'chat:c204')).toBeDefined();
+    expect(list.find((e) => e.conversationKey === 'chat:c0')).toBeUndefined();
+    expect(list.find((e) => e.conversationKey === 'chat:c204')).toBeDefined();
   });
 });

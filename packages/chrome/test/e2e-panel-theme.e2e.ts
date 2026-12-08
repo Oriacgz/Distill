@@ -4,10 +4,10 @@
 // real dist/ extension with each fixture served on its real host.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import { launchWithExtension } from './launch-extension.ts';
 
 const FIXTURES = join(process.cwd(), 'packages', 'chrome', 'test', 'fixtures');
-const DIST = join(process.cwd(), 'dist');
 
 const fixture = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8');
 
@@ -72,23 +72,6 @@ const CASES: PlatformCase[] = [
     darkBg: 'rgb(20, 24, 31)', // #14181f
   },
 ];
-
-async function launchWithExtension(): Promise<{ context: BrowserContext; extId: string }> {
-  const context = await chromium.launchPersistentContext('', {
-    headless: false, // extension pages require headed mode in Chromium
-    channel: 'chromium',
-    args: [
-      `--disable-extensions-except=${DIST}`,
-      `--load-extension=${DIST}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-    ],
-  });
-  let [sw] = context.serviceWorkers();
-  if (sw === undefined) sw = await context.waitForEvent('serviceworker', { timeout: 15_000 });
-  const extId = new URL(sw.url()).host;
-  return { context, extId };
-}
 
 const sourceAttr = (panel: import('@playwright/test').Page): Promise<string | null> =>
   panel.evaluate(() => document.documentElement.getAttribute('data-source'));

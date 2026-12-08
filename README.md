@@ -4,15 +4,16 @@
 
 **AI Chat Exporter — local-first export & compaction for Claude, ChatGPT, Gemini and Copilot**
 
-[![Version](https://img.shields.io/badge/version-2.2.0-e8754a)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.5.1-e8754a)](CHANGELOG.md)
 [![Chrome](https://img.shields.io/badge/Chrome-116%2B-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/)
+[![Brave](https://img.shields.io/badge/Brave-desktop-FB542B?logo=brave&logoColor=white)](#quick-start)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-34A853)](https://developer.chrome.com/docs/extensions/develop/concepts/manifest-v3)
-[![Tests](https://img.shields.io/badge/tests-172%20unit%20%2B%2015%20e2e-brightgreen)](#development)
+[![Tests](https://img.shields.io/badge/tests-181%20unit%20%2B%2019%20e2e-brightgreen)](#development)
 [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
 
 </div>
 
-Distill is a Chrome (Manifest V3) **side-panel extension** that exports conversations from four AI platforms — regular chats, shared links, Projects, and Cowork agent sessions — to **Markdown, plain text, JSON, CSV, ZIP, PDF, styled HTML, and Project Instructions**, and compacts very long conversations (30k–100k+ words) into a token-efficient `<SYSTEM_MEMORY_FILE>` targeting **under 5,000 tokens** for AI consumption.
+Distill is a Manifest V3 **side-panel extension for desktop Chrome and Brave**. It exports conversations from four AI platforms to **Markdown, plain text, JSON, CSV, ZIP, PDF, styled HTML, and Project Instructions**, and compacts long conversations into a token-efficient `<SYSTEM_MEMORY_FILE>` targeting **under 5,000 tokens**.
 
 Every platform keeps its own visual identity: the styled HTML export, the on-page floating buttons, and the side panel itself adopt each chat's brand theme, in light and dark.
 
@@ -54,20 +55,22 @@ Every platform keeps its own visual identity: the styled HTML export, the on-pag
    pnpm install
    pnpm build
    ```
-2. Open `chrome://extensions`, enable **Developer mode**.
+2. Open `chrome://extensions` in Chrome or `brave://extensions` in Brave, then enable **Developer mode**.
 3. Click **Load unpacked** and select the `dist/` directory.
-4. Pin the extension, open any supported conversation, and click the toolbar icon.
+4. Pin Distill in the browser toolbar, refresh any supported chat tab that was already open, and click Distill’s toolbar icon or the chat’s floating **SELECT** button.
 
-> Prefer a prebuilt copy? Extract a zip from [`release/`](release/) and load the extracted folder instead — the checksum is printed by `pnpm package`.
+> Prefer a prebuilt copy? Download the extension ZIP from GitHub Releases, extract it, and load the extracted folder.
+
+For a manual GitHub release, run the project checks, then run `pnpm package`. Open `release/v<version>/` and drag the ZIP and its `.sha256` file into the GitHub release's asset uploader.
 
 ## Usage
 
-1. **Load** — reads the conversation, optionally scroll-loading the full history with a progress bar.
+1. **Load** — reads the conversation and reports whether it captured only visible messages, reached a limit, or could not independently verify full history. Enable history loading to scroll through the chat with a progress bar.
 2. **Select** — click, Shift+Click for ranges, Ctrl/Cmd+Click to toggle; All / Human / Assistant / None / Invert filters.
 3. **Export** — pick a format and the file downloads immediately, or use **Copy to Clipboard** for text formats.
 4. **Compact for AI** — runs the IRS engine in a dedicated worker. If the conversation contradicts itself (e.g. a framework changed mid-chat), a dialog lets you pick the active path ("Latest (turn N)" / "Earlier (turn N)"); the XML downloads with a compression report and a **Copy XML** shortcut appears in the header.
-5. **History** — every export and compaction is saved to a local IndexedDB library (capped at 200 entries, oldest evicted). Search by title or content, re-load, re-export, or clear all (two-step confirm) — everything stays on your device.
-6. **Export All** — batch-exports every open supported tab — Claude, ChatGPT, Gemini **and Copilot** — with the current format (capped at 20 tabs, sequential, per-tab failure isolation, `-01`/`-02`… suffixes). A **Cancel batch** button stops after the current tab, and an expandable ✓/✗ list reports each tab's outcome.
+5. **History** — each export stores its own snapshot of the selected messages and export options, with resolved XML when available. History keeps up to 200 snapshots. Search, reopen, re-export, or clear them from the History panel. Turn off **Keep export history** to keep new snapshots in memory only while the panel is open.
+6. **Export All** — batch-exports up to 20 supported tabs with the current format and history-loading setting. The results list shows each tab’s capture status. For compaction conflicts, choose a value or skip the chat. **Cancel batch** stops an active capture or compaction and keeps completed exports.
 7. **Token analytics** — in settings: exact o200k token totals, a human/AI split bar, the conversation title, and per-model estimates (tokens **and** dollars to send the conversation as input) against the models people actually use — GPT-5.5 / GPT-5 Mini, Claude Opus / Sonnet 4.6, Gemini 3 Pro / Flash. Computed entirely on your device.
 
 ### Keyboard shortcuts
@@ -96,18 +99,19 @@ Include toggles (thinking, tool use, search sources, artifacts, images), documen
 
 Very long conversations are useless as raw AI context. The **IRS (Information Reduction Schema)** engine:
 
-1. Chunks the conversation and extracts *Atomic Knowledge Units* — standing constraints, decisions, configurations, and code assets — with ranked statements.
+1. Extracts and ranks standing constraints, decisions, configurations, and code from the conversation's message parts.
 2. Detects **conflicts** (a framework adopted twice, a decision reversed) and asks you which path is active; choices are cached so re-compaction doesn't re-parse the full payload.
-3. Deduplicates code assets via tokenized Jaccard similarity (≥ 0.6 similarity overwrites the older iteration, lossless code tracking).
-4. Fits the result to your token budget with a strict priority ladder — truncate requirements → strip code comments → drop lowest-ranked requirements → drop decisions — while **global constraints and active code are never dropped**. Every pruning action is reported in the trim-diff view.
+3. Tracks revisions by file path and deduplicates unnamed snippets when their language and contents match exactly.
+4. Trims requirement detail, then drops the lowest-ranked requirements and decisions. It preserves global constraints and active code verbatim, and reports when those protected sections exceed the requested budget.
 
-Measured on a 100k-word fixture: **108k tokens → 4,993 tokens (21.7×)** in ~730 ms.
+The development suite checks that a 100k-word prose-heavy fixture fits under 5,000 tokens while retaining protected content. Code-heavy conversations can exceed the limit.
 
 ## Privacy & security
 
 - **Markdown, TXT, JSON, CSV, HTML, ZIP, IRS and clipboard are produced entirely on your device** — zero network requests.
 - **PDF is the only network-dependent format**, and only after you explicitly opt in per export. The payload is encrypted client-side (AES-256-GCM with a per-request key, RSA-OAEP-wrapped) and sent over TLS to the layout service *you* configure. The wire format is exactly `{iv, wrappedKey, ciphertext}`.
 - No analytics, no remote code, no `eval`. CSP is `script-src 'self'`.
+- **Conversation Link** controls whether the original URL is included in Markdown, HTML, and JSON. Enable **Offline HTML** to keep embedded raster images and omit remote images so the saved document opens without fetching image URLs.
 - Token analytics and the price table are hard-coded, clearly-labeled estimates — nothing leaves the browser.
 
 ## Architecture
@@ -155,7 +159,16 @@ pnpm bench     # performance table
 pnpm package   # release zip + sha256 in release/
 ```
 
-`pnpm check` is the project gate: strict TypeScript (two tsconfigs), ESLint, **knip with `includeEntryExports: true` (zero dead exports allowed)**, gzip bundle budgets enforced by the build, **172 unit tests across 26 files**, and **15 Playwright e2e tests** that run against the real extension.
+`pnpm check` runs TypeScript, ESLint, Knip, the bundle size checks, **181 unit tests**, and **19 Playwright tests** against the built extension in Chromium. To run the same browser suite in Brave on Windows:
+
+```powershell
+pnpm build
+$env:DISTILL_BROWSER_PATH = 'C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe'
+pnpm exec playwright test
+Remove-Item Env:DISTILL_BROWSER_PATH
+```
+
+The browser tests use a temporary profile. Adjust the executable path for your Brave installation.
 
 ## Limitations
 

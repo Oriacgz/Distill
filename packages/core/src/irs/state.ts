@@ -4,7 +4,7 @@ import { isNegation } from './prune.ts';
 
 export interface Conflict {
   key: string;
-  history: { value: string; turn: number }[];
+  history: { value: string; turn: number; sourceMsg?: string | undefined }[];
 }
 
 export interface CompiledState {
@@ -17,34 +17,28 @@ export interface CompiledState {
   conflicts: Conflict[];
 }
 
-export interface CompilerOptions {
-  jaccardThreshold: number;
-}
-
-export const defaultCompilerOptions: CompilerOptions = { jaccardThreshold: 0.6 };
-
 export class StateGraphCompiler {
   private readonly constraints = new Map<string, string>();
   private readonly decisions: AtomicKnowledgeUnit[] = [];
   private readonly codeAssets = new Map<string, CodeAssetAKU>();
   private readonly requirements: AtomicKnowledgeUnit[] = [];
-  private readonly configHistory = new Map<string, Set<string>>();
-  private readonly conflicts: Record<string, string[]> = {};
-  private hasConflicts = false;
+  private readonly configHistory = new Map<string, Conflict['history']>();
+  private readonly unnamed = new Set<string>();
+  private unnamedCount = 0;
 
   constructor(
-    private readonly jaccardThreshold: number = 0.6,
     private readonly resolvedChoices: Map<string, string> = new Map(),
   ) {}
 
   public compileStateGraph(akus: readonly AtomicKnowledgeUnit[]): {
     graph: CompiledStateGraph;
     hasActiveConflicts: boolean;
-    conflicts: Record<string, string[]>;
+    conflicts: Conflict[];
   } {
     // Chronological compilation: earliest turn first. Extracted AKUs carry `turn`
     // (the scorer's stableSort reorders them by score, so re-sort here by turn).
     const timeline = [...akus].sort((a, b) => (a.turn ?? 0) - (b.turn ?? 0));
+    const namedPaths = new Set(timeline.flatMap((aku) => aku.codeAsset?.filename ? [aku.codeAsset.filename] : []));
     for (const aku of timeline) {
       switch (aku.kind) {
         case 'constraint':
@@ -61,9 +55,20 @@ export class StateGraphCompiler {
           break;
         case 'code':
           if (aku.codeAsset) {
-            this.deduplicateAndInsertCode(aku.codeAsset);
+            this.insertCode(aku.codeAsset, namedPaths);
           }
           break;
+      }
+    }
+    const conflicts: Conflict[] = [];
+    for (const [key, history] of this.configHistory) {
+      const latest = history.at(-1)?.value;
+      const values = new Set(history.map(({ value }) => value));
+      const choice = values.size === 1 ? latest : this.resolvedChoices.get(key);
+      if (choice !== undefined && values.has(choice)) {
+        this.constraints.set('CONFIG_' + key.toUpperCase(), key + ' = ' + choice);
+      } else {
+        conflicts.push({ key, history });
       }
     }
     return {
@@ -73,8 +78,8 @@ export class StateGraphCompiler {
         codeAssets: this.codeAssets,
         requirements: this.requirements,
       },
-      hasActiveConflicts: this.hasConflicts,
-      conflicts: this.conflicts,
+      hasActiveConflicts: conflicts.length > 0,
+      conflicts,
     };
   }
 
@@ -91,56 +96,31 @@ export class StateGraphCompiler {
   }
 
   private processConfigKey(aku: AtomicKnowledgeUnit): void {
-    const parts = aku.statement.split(/[:=]/, 2);
-    const key = parts[0]?.trim();
-    const val = parts[1]?.trim();
-    if (!key || !val) return;
-
-    let values = this.configHistory.get(key);
-    if (!values) {
-      values = new Set();
-      this.configHistory.set(key, values);
-    }
-    values.add(val);
-
-    if (values.size >= 2) {
-      if (this.resolvedChoices.has(key)) {
-        this.constraints.set(`CONFIG_${key.toUpperCase()}`, `${key} = ${this.resolvedChoices.get(key)}`);
-      } else {
-        this.hasConflicts = true;
-        this.conflicts[key] = Array.from(values);
-      }
-    } else {
-      this.constraints.set(`CONFIG_${key.toUpperCase()}`, `${key} = ${val}`);
-    }
+    const separator = aku.statement.search(/[:=]/);
+    if (separator < 0) return;
+    const key = aku.key ?? aku.statement.slice(0, separator).trim().toLowerCase();
+    const value = aku.statement.slice(separator + 1).trim();
+    if (key === '' || value === '') return;
+    const entry = { value, turn: aku.turn ?? 0, sourceMsg: aku.sourceMsg };
+    const history = this.configHistory.get(key);
+    if (history === undefined) this.configHistory.set(key, [entry]);
+    else history.push(entry);
   }
 
-  private deduplicateAndInsertCode(newAsset: CodeAssetAKU): void {
-    const targetKey = newAsset.filename || 'unsigned_module';
-    if (newAsset.filename && this.codeAssets.has(newAsset.filename)) {
-      this.codeAssets.set(newAsset.filename, newAsset);
+  private insertCode(asset: CodeAssetAKU, namedPaths: ReadonlySet<string>): void {
+    if (asset.filename) {
+      this.codeAssets.set(asset.filename, asset);
       return;
     }
-    for (const [existingPath, existingAsset] of this.codeAssets.entries()) {
-      if (this.calculateJaccard(existingAsset.codeBody, newAsset.codeBody) >= this.jaccardThreshold) {
-        this.codeAssets.delete(existingPath);
-        this.codeAssets.set(newAsset.filename || existingPath, newAsset);
-        return;
-      }
-    }
-    const finalKey = newAsset.filename || (this.codeAssets.has(targetKey) ? `${targetKey}_${this.codeAssets.size + 1}` : targetKey);
-    this.codeAssets.set(finalKey, newAsset);
-  }
-
-  public calculateJaccard(str1: string, str2: string): number {
-    const t1 = new Set(str1.split(/[^a-zA-Z0-9_\$]/).filter(Boolean));
-    const t2 = new Set(str2.split(/[^a-zA-Z0-9_\$]/).filter(Boolean));
-    let common = 0;
-    for (const t of t1) {
-      if (t2.has(t)) common++;
-    }
-    const union = t1.size + t2.size - common;
-    return union === 0 ? 0 : common / union;
+    const identity = JSON.stringify([asset.lang, asset.codeBody]);
+    if (this.unnamed.has(identity)) return;
+    this.unnamed.add(identity);
+    let path: string;
+    do {
+      this.unnamedCount++;
+      path = 'unsigned_module_' + this.unnamedCount;
+    } while (namedPaths.has(path));
+    this.codeAssets.set(path, asset);
   }
 }
 
@@ -168,7 +148,7 @@ export function compileState(extracted: {
   akus: AtomicKnowledgeUnit[];
   codeSegs?: { text: string; lang: string; owner: { filename: string; msgId: string }; turn: number }[];
   errorTurns?: number[];
-}, opts: CompilerOptions = defaultCompilerOptions): CompiledState {
+}): CompiledState {
   const allAkus: AtomicKnowledgeUnit[] = [...extracted.akus];
   if (extracted.codeSegs) {
     for (const seg of extracted.codeSegs) {
@@ -191,7 +171,7 @@ export function compileState(extracted: {
     }
   }
 
-  const compiler = new StateGraphCompiler(opts.jaccardThreshold);
+  const compiler = new StateGraphCompiler();
   const matrix = compiler.compileStateGraph(allAkus);
 
   const codeMap = new Map<string, AtomicKnowledgeUnit>();
@@ -206,11 +186,6 @@ export function compileState(extracted: {
       filename: asset.filename,
     });
   }
-
-  const conflictsList: Conflict[] = Object.entries(matrix.conflicts).map(([k, vals]) => ({
-    key: k,
-    history: vals.map((v, i) => ({ value: v, turn: i + 1 })),
-  }));
 
   const constraintAkus: AtomicKnowledgeUnit[] = [];
   for (const [id, stmt] of matrix.graph.constraints.entries()) {
@@ -230,6 +205,6 @@ export function compileState(extracted: {
     requirements: matrix.graph.requirements,
     decisions: matrix.graph.decisions,
     architecture: [],
-    conflicts: conflictsList,
+    conflicts: matrix.conflicts,
   };
 }

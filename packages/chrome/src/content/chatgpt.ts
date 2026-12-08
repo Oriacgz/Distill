@@ -1,27 +1,25 @@
-// Phase D: ChatGPT (chatgpt.com) DOM parser. Mirrors dom.ts's contract:
-// parseChatgpt(root, id, title) -> Conversation with interleaved user/assistant
-// messages and typed parts. No Claude selectors are reused — chatgpt.com's DOM
-// is entirely different (data-message-author-role articles on a <main> stream).
 import type { Conversation, Message, Part } from '@aice/core';
 import { extractCreatedAt, type ParseContext } from './dom.ts';
 
-export const gptSelectors = {
-  // Primary selector still used by current ChatGPT; fallback covers older builds.
-  turn: '[data-message-author-role]',
-  userTurn: '[data-message-author-role="user"]',
-  assistantTurn: '[data-message-author-role="assistant"]',
-  // Additional fallback selectors for UI variants (container testids).
-  turnFallback: '[data-testid^="conversation-turn"]',
-  codeBlock: 'pre',
-  codeLang: 'code[class*="language-"]',
-  table: 'table',
-  img: 'img',
-} as const;
+const userBody = '[data-message-author-role="user"], [data-content-search-unit-key$=":user"]';
+const assistantBody = '[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"]';
+const messageBody = `${userBody}, ${assistantBody}`;
+const turnWrapper = '[data-turn="user"], [data-turn="assistant"], [data-testid^="conversation-turn"]';
+export const chatgptTurnSelector = `${messageBody}, ${turnWrapper}`;
+
+// Prefer message bodies where available, and accept wrapper-only turns in the same chat.
+export function findChatgptTurns(root: ParentNode): Element[] {
+  return [...root.querySelectorAll(chatgptTurnSelector)].filter((turn) => {
+    if (turn.parentElement?.closest(messageBody)) return false;
+    return turn.matches(messageBody) || !turn.querySelector(chatgptTurnSelector);
+  });
+}
 
 /** Collapse inline content to text preserving line structure (user turns).
  * Strips action buttons and edit controls, preserving user message text and newlines. */
 function inlineText(el: Element): string {
   const container =
+    el.querySelector('[data-user-message-bubble="true"]') ??
     el.querySelector('.whitespace-pre-wrap') ??
     el.querySelector('[data-message-text-content]') ??
     el;
@@ -99,43 +97,19 @@ function parseAssistant(el: Element): Part[] {
 }
 
 export function parseChatgpt(root: ParentNode, id: string, title: string, ctx: ParseContext = {}): Conversation {
-  // Try primary selectors first
-  const users = [...root.querySelectorAll<HTMLElement>(gptSelectors.userTurn)];
-  const assistants = [...root.querySelectorAll<HTMLElement>(gptSelectors.assistantTurn)];
-
-  // Fallback: if data-message-author-role wasn't found, inspect conversation-turn containers
-  if (users.length === 0 && assistants.length === 0) {
-    const turns = [...root.querySelectorAll<HTMLElement>(gptSelectors.turnFallback)];
-    for (const t of turns) {
-      const isAssistant =
-        t.querySelector('[data-message-author-role="assistant"]') !== null ||
-        t.querySelector('.markdown, [class*="markdown"], [data-message-model-slug]') !== null;
-      if (isAssistant) {
-        assistants.push(t);
-      } else {
-        users.push(t);
-      }
-    }
-  }
-
-  // Interleave by document order, two cursors, one pass.
   const messages: Message[] = [];
   let ui = 0;
   let ai = 0;
-  for (;;) {
-    const u = users[ui];
-    const a = assistants[ai];
-    if (u === undefined && a === undefined) break;
-    const takeUser =
-      a === undefined || (u !== undefined && (u.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
-    if (takeUser && u !== undefined) {
-      messages.push({ id: `u${ui}`, role: 'user', parts: [{ kind: 'text', text: inlineText(u) }], createdAt: ctx.messageTime?.(u, ui) });
-      ui++;
-    } else if (a !== undefined) {
-      messages.push({ id: `a${ai}`, role: 'assistant', parts: parseAssistant(a), createdAt: ctx.messageTime?.(a, ai) });
+  for (const turn of findChatgptTurns(root)) {
+    const isAssistant = turn.matches(assistantBody) || turn.matches('[data-turn="assistant"]') ||
+      (!turn.matches(userBody) && !turn.matches('[data-turn="user"]') &&
+        turn.querySelector('.markdown, [class*="markdown"], [data-message-model-slug]') !== null);
+    if (isAssistant) {
+      messages.push({ id: `a${ai}`, role: 'assistant', parts: parseAssistant(turn), createdAt: ctx.messageTime?.(turn, ai) });
       ai++;
     } else {
-      break;
+      messages.push({ id: `u${ui}`, role: 'user', parts: [{ kind: 'text', text: inlineText(turn) }], createdAt: ctx.messageTime?.(turn, ui) });
+      ui++;
     }
   }
 
@@ -159,9 +133,7 @@ export function isChatgptConversationEmpty(c: Conversation): boolean {
  * or known candidates so we pick the real scroll container. */
 export function findChatgptScroller(doc: Document): HTMLElement {
   // 1. If there's already a message turn in the DOM, traverse upward to its scroll container
-  const turn =
-    doc.querySelector(gptSelectors.turn) ??
-    doc.querySelector(gptSelectors.turnFallback);
+  const turn = doc.querySelector(chatgptTurnSelector);
   if (turn) {
     let curr: HTMLElement | null = turn.parentElement;
     while (curr && curr !== doc.body && curr !== doc.documentElement) {

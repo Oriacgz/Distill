@@ -3,7 +3,8 @@
 // routing so the manifest's content-script matches inject with zero test-specific manifest.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import { launchWithExtension } from './launch-extension.ts';
 
 const FIXTURES = join(process.cwd(), 'packages', 'chrome', 'test', 'fixtures');
 const CLAUDE_HTML = readFileSync(join(FIXTURES, 'chat.html'), 'utf8');
@@ -12,25 +13,6 @@ const CONFLICT_HTML = readFileSync(join(FIXTURES, 'conflict.html'), 'utf8');
 const GPT_VIRT_HTML = readFileSync(join(FIXTURES, 'chatgpt-virtualized.html'), 'utf8');
 const GEMINI_HTML = readFileSync(join(FIXTURES, 'gemini.html'), 'utf8');
 const COPILOT_HTML = readFileSync(join(FIXTURES, 'copilot.html'), 'utf8');
-const DIST = join(process.cwd(), 'dist');
-
-async function launchWithExtension(): Promise<{ context: BrowserContext; extId: string }> {
-  const context = await chromium.launchPersistentContext('', {
-    headless: false, // extension pages require headed mode in Chromium
-    channel: 'chromium',
-    args: [
-      `--disable-extensions-except=${DIST}`,
-      `--load-extension=${DIST}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-    ],
-  });
-  // The extension ID comes from its MV3 service worker URL.
-  let [sw] = context.serviceWorkers();
-  if (sw === undefined) sw = await context.waitForEvent('serviceworker', { timeout: 15_000 });
-  const extId = new URL(sw.url()).host;
-  return { context, extId };
-}
 
 test('Load → select → export Markdown end to end', async () => {
   test.setTimeout(60_000);
@@ -54,8 +36,7 @@ test('Load → select → export Markdown end to end', async () => {
   await panel.goto(`chrome-extension://${extId}/panel.html`);
   await panel.waitForSelector('#list');
 
-  // Load → expect the 4 fixture messages and a status line.
-  await panel.click('#load');
+  // Wait for the initial load before changing selection.
   await expect(panel.locator('#status')).toContainText(/messages/i, { timeout: 15_000 });
   await expect(panel.locator('button.row')).toHaveCount(4, { timeout: 10_000 });
 
@@ -115,6 +96,54 @@ test('ChatGPT: Load → select all → export Markdown end to end', async () => 
   await context.close();
 });
 
+test('ChatGPT Chat / Work layout: FAB SELECT loads both messages for export', async () => {
+  const { context, extId } = await launchWithExtension();
+  try {
+    await context.route('https://chatgpt.com/**', (route) => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: `<!doctype html><title>Chat / Work conversation</title><main>
+        <section data-turn-key="prompt">
+          <div data-content-search-unit-key="prompt:0:user">
+            <div data-user-message-bubble="true">Explain how rainbows form.</div>
+          </div>
+        </section>
+        <section data-turn-key="reply">
+          <div data-content-search-unit-key="reply:2:assistant" data-conversation-role="assistant">
+            <p>Water droplets bend and reflect light.</p>
+          </div>
+        </section>
+        <form data-chatgpt-composer><div contenteditable="true" role="textbox"></div></form>
+      </main>`,
+    }));
+    const gpt = await context.newPage();
+    await gpt.goto('https://chatgpt.com/c/chat-work');
+    await gpt.locator('#aice-select-btn').click();
+    const panelUrl = `chrome-extension://${extId}/panel.html`;
+    const worker = context.serviceWorkers().find((candidate) => candidate.url().startsWith(`chrome-extension://${extId}/`));
+    if (worker === undefined) throw new Error('Distill service worker missing');
+    await expect.poll(() => worker.evaluate(async (documentUrl) => {
+      const contexts = await chrome.runtime.getContexts({ documentUrls: [documentUrl] });
+      return contexts.some((entry) => entry.contextType === 'SIDE_PANEL');
+    }, panelUrl)).toBe(true);
+
+    // Playwright can exercise the same panel document as a regular extension tab.
+    const panel = await context.newPage();
+    await panel.goto(panelUrl);
+    await gpt.bringToFront();
+    await expect(panel.locator('#status')).toContainText('2 messages · chatgpt', { timeout: 20_000 });
+    await expect(panel.locator('#counter')).toContainText('2/2');
+    const [download] = await Promise.all([
+      panel.waitForEvent('download'),
+      panel.click('button[data-format="md"]'),
+    ]);
+    const markdown = readFileSync(await download.path() ?? '', 'utf8');
+    expect(markdown).toContain('Explain how rainbows form.');
+    expect(markdown).toContain('Water droplets bend and reflect light.');
+  } finally {
+    await context.close();
+  }
+});
+
 test('ChatGPT virtualized: lazy-load + scroll-to-top keeps the start of the conversation', async () => {
   test.setTimeout(60_000);
   const { context, extId } = await launchWithExtension();
@@ -140,8 +169,8 @@ test('ChatGPT virtualized: lazy-load + scroll-to-top keeps the start of the conv
   const panel = await context.newPage();
   await panel.goto(`chrome-extension://${extId}/panel.html`);
   await panel.waitForSelector('#list');
-  await panel.click('#load');
-  // The lazy-load + harvest pass is timing-sensitive under CI load — allow headroom.
+  await gpt.bringToFront();
+  // Keep the chat in the foreground as it would be with the native side panel.
   await expect(panel.locator('#status')).toContainText(/messages · chatgpt/i, { timeout: 30_000 });
 
   // The bug this pins: without scroll-to-top after lazy-load, the unmounted
@@ -312,4 +341,110 @@ test('IRS: compact → conflict dialog → resolve → XML download → trim dif
   expect(irsXml).toContain('database = mysql');
 
   await context.close();
+});
+
+test('Batch IRS can cancel while waiting for a conflict choice', async () => {
+  const { context, extId } = await launchWithExtension();
+  try {
+    await context.route('https://claude.ai/**', (route) =>
+      route.fulfill({ body: CONFLICT_HTML, contentType: 'text/html; charset=utf-8' }),
+    );
+    const claude = await context.newPage();
+    await claude.goto('https://claude.ai/chat/batch-conflict');
+    await expect(claude.locator('#aice-select-btn')).toBeVisible();
+    const panel = await context.newPage();
+    await panel.goto(`chrome-extension://${extId}/panel.html`);
+    await expect(panel.locator('#status')).toContainText('messages');
+    await panel.locator('#format-menu-btn').click();
+    await panel.locator('[data-menu-format="irs-xml"]').click();
+    await panel.locator('#batch-btn').click();
+    await expect(panel.locator('#conflict-cancel')).toHaveText('Skip chat', { timeout: 20_000 });
+    await panel.locator('#conflict-cancel-batch').click();
+    await expect(panel.locator('#status')).toContainText('0 exported, 0 failed (cancelled)');
+    await expect(panel.locator('#conflict-dialog')).toBeHidden();
+  } finally {
+    await context.close();
+  }
+});
+
+test('History upgrades legacy records and saves new selected exports separately', async () => {
+  const { context, extId } = await launchWithExtension();
+  try {
+    const worker = context.serviceWorkers()[0];
+    if (worker === undefined) throw new Error('Extension worker missing');
+    await worker.evaluate(() => new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open('aice-history', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('conversations', { keyPath: 'key' });
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction('conversations', 'readwrite');
+        tx.objectStore('conversations').add({
+          key: 'chat:legacy',
+          exportedAt: '2025-01-01T00:00:00.000Z',
+          conversation: { id: 'legacy', source: 'chat', title: 'Legacy transcript', messages: [] },
+          formats: ['md'],
+        });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    }));
+    await context.route('https://claude.ai/**', (route) =>
+      route.fulfill({ body: CLAUDE_HTML, contentType: 'text/html; charset=utf-8' }),
+    );
+    const chat = await context.newPage();
+    await chat.goto('https://claude.ai/chat/history-snapshots');
+    await expect(chat.locator('#aice-select-btn')).toBeVisible();
+    const panel = await context.newPage();
+    await panel.goto(`chrome-extension://${extId}/panel.html`);
+    await expect(panel.locator('#counter')).toHaveText('4/4');
+    await Promise.all([panel.waitForEvent('download'), panel.click('button[data-format="md"]')]);
+    await panel.click('#user-btn');
+    await expect(panel.locator('#counter')).toHaveText('2/4');
+    await Promise.all([panel.waitForEvent('download'), panel.click('button[data-format="md"]')]);
+    await panel.click('#history-btn');
+    await expect(panel.locator('#history-list .history-row')).toHaveCount(3);
+    await expect(panel.locator('#history-list')).toContainText('Legacy transcript');
+    await expect(panel.locator('#history-list')).toContainText('4 msgs');
+    await expect(panel.locator('#history-list')).toContainText('2 msgs');
+  } finally {
+    await context.close();
+  }
+});
+
+test('Switching chats clears cached compaction even with the same selection indexes', async () => {
+  const { context, extId } = await launchWithExtension();
+  try {
+    await context.route('https://claude.ai/**', (route) => {
+      const body = route.request().url().endsWith('/second')
+        ? CONFLICT_HTML.replaceAll('mysql', 'sqlite')
+        : CONFLICT_HTML;
+      return route.fulfill({ body, contentType: 'text/html; charset=utf-8' });
+    });
+    const first = await context.newPage();
+    const second = await context.newPage();
+    await second.goto('https://claude.ai/chat/second');
+    await expect(second.locator('#aice-select-btn')).toBeVisible();
+    await first.goto('https://claude.ai/chat/first');
+    await expect(first.locator('#aice-select-btn')).toBeVisible();
+    const panel = await context.newPage();
+    await panel.goto(`chrome-extension://${extId}/panel.html`);
+    await first.bringToFront();
+    await expect(panel.locator('#counter')).toHaveText('4/4');
+    await panel.click('#compact');
+    await expect(panel.locator('#conflict-list')).toContainText('mysql');
+    await panel.click('#conflict-ok');
+    await expect(panel.locator('#save-xml')).toBeVisible();
+    await second.bringToFront();
+    await expect(panel.locator('#save-xml')).toBeHidden();
+    await expect(panel.locator('#counter')).toHaveText('4/4');
+    await panel.click('#compact');
+    await expect(panel.locator('#conflict-list')).toContainText('sqlite');
+    await panel.click('#conflict-ok');
+    await expect(panel.locator('#save-xml')).toBeVisible();
+    const [download] = await Promise.all([panel.waitForEvent('download'), panel.click('#save-xml')]);
+    expect(readFileSync(await download.path() ?? '', 'utf8')).toContain('database = sqlite');
+  } finally {
+    await context.close();
+  }
 });

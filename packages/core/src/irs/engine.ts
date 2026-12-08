@@ -1,27 +1,22 @@
 // Engine facade: extract -> compile -> [conflicts] -> fit -> XML. Pure, worker-agnostic.
-import type { Conversation, AtomicKnowledgeUnit, TrimmedItem } from '../model.ts';
+import type { Conversation, AtomicKnowledgeUnit, CompiledStateGraph, TrimmedItem } from '../model.ts';
 import { extractAndRankAkus } from './aku.ts';
-import { StateGraphCompiler } from './state.ts';
+import { StateGraphCompiler, type Conflict } from './state.ts';
 import { fitBudgetAndSynthesize, countTokens, type BudgetConfig } from './budget.js';
 
-export interface EngineConfig extends BudgetConfig {
-  readonly windowTokens: number;
-  readonly strideTokens: number;
-}
+export type EngineConfig = BudgetConfig;
 
 export type EngineOptions = EngineConfig;
 
 export const defaultEngineOptions: EngineConfig = {
-  windowTokens: 15_000,
-  strideTokens: 1_500,
   budgetTokens: 5_000,
-  jaccardThreshold: 0.6,
 };
 
 export type EngineResult =
   | {
       readonly type: 'success';
       readonly xml: string;
+      readonly graph: CompiledStateGraph;
       readonly tokensIn: number;
       readonly tokensOut: number;
       readonly totalTokensIn: number;
@@ -40,6 +35,7 @@ export type EngineResult =
   | {
       readonly type: 'conflict';
       readonly xml: null;
+      readonly conflicts: Conflict[];
       readonly tokensIn: number;
       readonly tokensOut: number;
       readonly totalTokensIn: number;
@@ -56,10 +52,10 @@ interface CacheEntry {
 }
 // Perf: the parse pass (flatten + full-conversation tiktoken count + AKU ranking)
 // runs once per conversation; conflict resolution reuses both values.
-const AKU_CACHE = new Map<string, CacheEntry>();
+let AKU_CACHE = new WeakMap<Conversation, CacheEntry>();
 
 export function clearAkuCache(): void {
-  AKU_CACHE.clear();
+  AKU_CACHE = new WeakMap();
 }
 
 export function runEngine(
@@ -72,20 +68,20 @@ export function runEngine(
     ...opts,
   };
 
-  let cached = AKU_CACHE.get(conversation.id);
+  let cached = AKU_CACHE.get(conversation);
   if (!cached || !resolvedChoices) {
-    // Stage 1 & 2: Sliding Window Token Chunker & AKU Ranking Pipeline
-    const akus = extractAndRankAkus(conversation, config.windowTokens, config.strideTokens);
+    // Extract and rank conversation knowledge.
+    const akus = extractAndRankAkus(conversation);
     cached = { akus, tokensIn: countTokens(flattenText(conversation)) };
-    AKU_CACHE.set(conversation.id, cached);
+    AKU_CACHE.set(conversation, cached);
   }
   const { akus, tokensIn } = cached;
 
   const choiceMap = resolvedChoices ? new Map(Object.entries(resolvedChoices)) : new Map<string, string>();
-  const compiler = new StateGraphCompiler(config.jaccardThreshold, choiceMap);
+  const compiler = new StateGraphCompiler(choiceMap);
   const stateMatrix = compiler.compileStateGraph(akus);
 
-  if (stateMatrix.hasActiveConflicts && !resolvedChoices) {
+  if (stateMatrix.hasActiveConflicts) {
     return {
       type: 'conflict',
       xml: null,
@@ -95,7 +91,8 @@ export function runEngine(
       fitted: null,
       trimmed: [],
       warning: null,
-      conflictKeys: stateMatrix.conflicts,
+      conflicts: stateMatrix.conflicts,
+      conflictKeys: Object.fromEntries(stateMatrix.conflicts.map(({ key, history }) => [key, history.map(({ value }) => value)])),
     };
   }
 
@@ -104,9 +101,11 @@ export function runEngine(
   return {
     type: 'success',
     xml: synthesized.xml,
+    graph: synthesized.graph,
     tokensIn,
     tokensOut: synthesized.tokensOut,
-    totalTokensIn: tokensIn,      fitted: {
+    totalTokensIn: tokensIn,
+    fitted: {
         finalTokens: synthesized.tokensOut,
         originalTokens: tokensIn,
         trimmed: synthesized.trimmed,

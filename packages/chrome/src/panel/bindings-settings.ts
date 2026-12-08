@@ -7,12 +7,14 @@ import { getState, setState, type Settings, type SettingsStore } from './store.t
 // TODO(v2.3): point this at the project's real repository issues page once published.
 export const FEEDBACK_URL = 'https://github.com/anthropics';
 
-const TOGGLES: { id: string; key: 'includeThinking' | 'includeToolUse' | 'includeSearchSources' | 'includeArtifacts' | 'includeImages' | 'toc' | 'verificationPanel' | 'includeTitle' | 'includeConversationLink' | 'includeTimestamps' | 'autoClose' | 'copyClipboard' }[] = [
+const TOGGLES: { id: string; key: 'includeThinking' | 'includeToolUse' | 'includeSearchSources' | 'includeArtifacts' | 'includeImages' | 'toc' | 'verificationPanel' | 'includeTitle' | 'includeConversationLink' | 'includeTimestamps' | 'autoClose' | 'copyClipboard' | 'offlineHtml' | 'persistentHistory' }[] = [
   { id: 'opt-thinking', key: 'includeThinking' },
   { id: 'opt-tool', key: 'includeToolUse' },
   { id: 'opt-sources', key: 'includeSearchSources' },
   { id: 'opt-artifacts', key: 'includeArtifacts' },
   { id: 'opt-images', key: 'includeImages' },
+  { id: 'opt-offline-html', key: 'offlineHtml' },
+  { id: 'opt-persistent-history', key: 'persistentHistory' },
   { id: 'opt-toc', key: 'toc' },
   { id: 'opt-verify', key: 'verificationPanel' },
   { id: 'opt-content-title', key: 'includeTitle' },
@@ -59,8 +61,6 @@ function syncDrawer(): void {
     if (el !== null) el.value = v;
   };
   set('opt-margins', String(s.marginsMm));
-  set('opt-w', String(s.windowW));
-  set('opt-s', String(s.strideS));
   set('opt-budget', String(s.tokenBudget));
   set('opt-pdf-endpoint', s.pdfEndpoint);
   set('opt-pdf-jwk', s.pdfServerJwk);
@@ -86,15 +86,13 @@ export function bindDrawer(store: SettingsStore): void {
       void store.set({ [t.key]: (e.target as HTMLInputElement).checked }).then(() => hydrateSettings(store));
     });
   }
-  const bindNum = (id: string, key: 'marginsMm' | 'windowW' | 'strideS' | 'tokenBudget'): void => {
+  const bindNum = (id: string, key: 'marginsMm' | 'tokenBudget'): void => {
     document.getElementById(id)?.addEventListener('change', (e) => {
       const v = Number((e.target as HTMLInputElement).value);
       if (Number.isFinite(v)) void store.set({ [key]: v }).then(() => hydrateSettings(store));
     });
   };
   bindNum('opt-margins', 'marginsMm');
-  bindNum('opt-w', 'windowW');
-  bindNum('opt-s', 'strideS');
   bindNum('opt-budget', 'tokenBudget');
 
   // Filename Format preset + Custom Part mirror into the effective template.
