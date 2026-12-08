@@ -6,6 +6,7 @@ import { cdata, escapeXml } from './xml.ts';
 
 export interface BudgetConfig {
   readonly budgetTokens: number;
+  readonly pinnedIds?: readonly string[];
 }
 
 const encoder = getEncoding('o200k_base');
@@ -28,6 +29,7 @@ export function fitBudgetAndSynthesize(
   tokensIn = 0,
 ): FittedBudgetResult {
   const rank = (a: AtomicKnowledgeUnit, b: AtomicKnowledgeUnit): number => b.score - a.score || (b.turn ?? 0) - (a.turn ?? 0);
+  const pinned = new Set(config.pinnedIds);
   const decisions = [...graph.decisions].sort(rank);
   let requirements = [...graph.requirements].sort(rank);
   const trimmed: string[] = [];
@@ -72,7 +74,7 @@ export function fitBudgetAndSynthesize(
         trimmed: [...new Set(trimmed)],
         trimmedItems,
         warning: overBudget
-          ? `constraints and latest code exceed the ${config.budgetTokens}-token budget by ${currentTokens - config.budgetTokens} tokens`
+          ? `protected content exceeds the ${config.budgetTokens}-token budget by ${currentTokens - config.budgetTokens} tokens`
           : null,
       };
     }
@@ -80,6 +82,7 @@ export function fitBudgetAndSynthesize(
     switch (strategy) {
       case 1: { // Progressive Sentence Truncation on Requirements
         requirements = requirements.map((r) => {
+          if (pinned.has(r.id)) return r;
           const first = r.statement.split(/[.!?]/, 1)[0]?.trim();
           if (first && first.length < r.statement.length) {
             trimmed.push('requirement elaboration');
@@ -91,32 +94,21 @@ export function fitBudgetAndSynthesize(
         strategy = 3;
         break;
       }
-      case 3: { // Prune lowest ranked requirements
-        if (requirements.length > 0) {
-          const excess = currentTokens - config.budgetTokens;
-          const dropCount = Math.max(1, Math.min(requirements.length, Math.floor(excess / 20)));
-          for (let i = 0; i < dropCount; i++) {
-            const dropped = requirements.pop();
-            if (dropped !== undefined) trimmedItems.push({ kind: 'requirement', statement: dropped.statement, strategy: 3 });
-          }
-          trimmed.push('lowest-ranked requirement');
-        } else {
-          strategy = 4;
+      case 3:
+      case 4: {
+        const items = strategy === 3 ? requirements : decisions;
+        const kind = strategy === 3 ? 'requirement' : 'decision';
+        let remaining = Math.max(1, Math.floor((currentTokens - config.budgetTokens) / 20));
+        for (let i = items.length - 1; i >= 0 && remaining > 0; i--) {
+          const item = items[i];
+          if (item === undefined || pinned.has(item.id)) continue;
+          items.splice(i, 1);
+          trimmedItems.push({ kind, statement: item.statement, strategy });
+          remaining--;
         }
-        break;
-      }
-      case 4: { // Drop oldest/lowest decisions
-        if (decisions.length > 0) {
-          const excess = currentTokens - config.budgetTokens;
-          const dropCount = Math.max(1, Math.min(decisions.length, Math.floor(excess / 20)));
-          for (let i = 0; i < dropCount; i++) {
-            const dropped = decisions.pop();
-            if (dropped !== undefined) trimmedItems.push({ kind: 'decision', statement: dropped.statement, strategy: 4 });
-          }
-          trimmed.push('lowest-ranked decision');
-        } else {
-          strategy = 5;
-        }
+        const removed = trimmedItems.at(-1)?.strategy === strategy;
+        if (removed) trimmed.push('lowest-ranked ' + kind);
+        if (!items.some((item) => !pinned.has(item.id))) strategy++;
         break;
       }
     }

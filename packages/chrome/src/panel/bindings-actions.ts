@@ -72,8 +72,9 @@ export function bindActionHeader(deps: {
   // Compact for AI: runs the engine, caches the result, and reveals the two
   // deliberate follow-ups (Copy XML / Save XML). Nothing downloads automatically —
   // the user decides whether they want a file at all.
-  document.getElementById('compact')?.addEventListener('click', () => {
-    void compact()
+  const startCompaction = (review: boolean): void => {
+    if (getState().busy !== null) return;
+    void compact(review)
       .then((xml) => {
         setState({ lastIrsXml: xml });
         revealXmlActions();
@@ -82,7 +83,9 @@ export function bindActionHeader(deps: {
       })
       .then(() => {})
       .catch(() => {});
-  });
+  };
+  document.getElementById('compact')?.addEventListener('click', () => startCompaction(false));
+  document.getElementById('compact-review')?.addEventListener('click', () => startCompaction(true));
 
   // Save XML shortcut (visible after a successful compaction); the download is
   // its own feedback — the Compacted status from the run stays visible.

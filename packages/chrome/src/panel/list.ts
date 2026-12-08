@@ -7,7 +7,7 @@ const ROW_H = 40;
 const OVERSCAN = 5;
 let lastShiftIndex: number | null = null;
 
-export function initList(container: HTMLElement): void {
+export function initList(container: HTMLElement): (index: number) => void {
   container.style.position = 'relative';
   let rendered: HTMLButtonElement[] = [];
   let lastStart = -1;
@@ -96,4 +96,9 @@ export function initList(container: HTMLElement): void {
 
   subscribe(update);
   update();
+  return (index) => {
+    container.scrollTop = Math.max(0, index * ROW_H - container.clientHeight / 2);
+    renderWindow();
+    rendered.find((row) => row.dataset.index === String(index))?.focus({ preventScroll: true });
+  };
 }

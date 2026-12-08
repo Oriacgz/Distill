@@ -10,6 +10,7 @@ import { exportText } from '@aice/core/export/txt';
 import type { Conversation } from '@aice/core';
 import { exportIrsMarkdown } from '@aice/core/export/irs-md';
 import { exportHtml } from '@aice/core/export/html';
+import { bindConversationTools } from './conversationTools.ts';
 import { initList } from './list.ts';
 import { download, copyToClipboard } from './download.ts';
 import { compact, runCompaction, terminateIrsWorker } from './compact.ts';
@@ -449,7 +450,7 @@ async function load(preset?: SelectionPreset, targetTabId?: number): Promise<voi
   panelLoad = controller;
   const { signal } = controller;
   loadedTabId = undefined;
-  setState({ conversation: null, selection: [], status: 'Loading…', progress: null });
+  setState({ conversation: null, capture: undefined, selection: [], status: 'Loading…', progress: null });
   try {
     const tabId = targetTabId ?? await activeTab();
     if (signal.aborted) return;
@@ -470,7 +471,7 @@ async function load(preset?: SelectionPreset, targetTabId?: number): Promise<voi
       preset === 'none' || ((preset === 'user' || preset === 'assistant') && preset !== message.role) ? [] : [index]);
     loadedTabId = tabId;
     const scope = result.capture === undefined ? '' : ' · ' + captureLabel(result.capture);
-    setState({ conversation: c, source: c.source, selection,
+    setState({ conversation: c, capture: result.capture, source: c.source, selection,
       status: c.messages.length + ' messages · ' + c.source + scope, progress: null });
   } finally {
     if (panelLoad === controller) panelLoad = null;
@@ -500,7 +501,7 @@ function boot(): void {
   const list    = document.getElementById('list') as HTMLElement;
   const counter = document.getElementById('counter') as HTMLElement;
 
-  initList(list);
+  bindConversationTools(initList(list), exportOptions, () => runExport(getState().format));
   bindDrawer(store);
   bindProgressChannel();
   initTrimDiff();
@@ -592,7 +593,7 @@ function boot(): void {
     void chrome.windows.getCurrent().then((current) => {
       if (current.id === windowId && batchRun === null && tabId !== loadedTabId) {
         void chrome.tabs.get(tabId).then((tab) => {
-          if (tab.active && tab.url?.startsWith(chrome.runtime.getURL('')) !== true) void load(undefined, tabId);
+          if (tab.active && tab.url?.startsWith(chrome.runtime.getURL('')) !== true && tab.url?.startsWith('blob:') !== true) void load(undefined, tabId);
         }).catch(() => {});
       }
     }).catch(() => {});
@@ -661,11 +662,19 @@ function boot(): void {
         onExportAgain: (entry) => {
           panelLoad?.abort();
           loadedTabId = undefined;
-          setState({ conversation: entry.conversation, selection: entry.conversation.messages.map((_, i) => i) });
+          setState({ conversation: entry.conversation, capture: undefined, selection: entry.conversation.messages.map((_, i) => i) });
           const format = entry.formats.find((candidate): candidate is Format => Object.hasOwn(MIME, candidate));
           void runExport(format ?? getState().format, entry);
         },
         onDelete: (key) => library().remove(key),
+        onBackup: async () => {
+          download('distill-history-v1.json', 'application/json', await library().backup());
+        },
+        onRestore: async (file) => {
+          const current = library();
+          const result = await current.restore(await file.text());
+          return result.added + ' restored · ' + result.duplicates + ' duplicates · ' + result.full + ' skipped because history is full';
+        },
         onClearAll: async () => {
           const current = library();
           for (const e of await current.list()) await current.remove(e.key);

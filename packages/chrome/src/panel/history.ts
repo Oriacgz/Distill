@@ -62,10 +62,35 @@ export function applyEviction(entries: HistoryEntry[], max = HISTORY_MAX_ENTRIES
   return { entries: sorted.filter((e) => !evictedKeys.has(e.key)), evicted };
 }
 
+interface RestoreResult {
+  added: number;
+  duplicates: number;
+  full: number;
+}
+
+function planRestore(existing: readonly IDBValidKey[], entries: HistoryEntry[]): { additions: HistoryEntry[]; result: RestoreResult } {
+  const keys = new Set(existing);
+  const additions: HistoryEntry[] = [];
+  const result = { added: 0, duplicates: 0, full: 0 };
+  for (const entry of [...entries].sort((a, b) => b.exportedAt.localeCompare(a.exportedAt))) {
+    if (keys.has(entry.key)) {
+      result.duplicates++;
+    } else if (keys.size >= HISTORY_MAX_ENTRIES) {
+      result.full++;
+    } else {
+      keys.add(entry.key);
+      additions.push(entry);
+      result.added++;
+    }
+  }
+  return { additions, result };
+}
+
 /** Save and eviction commit together. */
 export interface HistoryRepo {
   all(): Promise<HistoryEntry[]>;
   save(entry: HistoryEntry): Promise<void>;
+  restore(entries: HistoryEntry[]): Promise<RestoreResult>;
   delete(key: string): Promise<void>;
 }
 
@@ -77,6 +102,11 @@ export function createMemoryRepo(seed: HistoryEntry[] = []): HistoryRepo {
     },
     async save(entry: HistoryEntry): Promise<void> {
       entries = applyEviction([...entries, entry]).entries;
+    },
+    async restore(incoming: HistoryEntry[]): Promise<RestoreResult> {
+      const { additions, result } = planRestore(entries.map((entry) => entry.key), incoming);
+      entries.push(...additions);
+      return result;
     },
     async delete(key: string): Promise<void> {
       entries = entries.filter((e) => e.key !== key);
@@ -138,6 +168,14 @@ export function createIndexedDbRepo(dbFactory: IDBFactory = indexedDB): HistoryR
         finish();
       };
     }),
+    restore: (incoming) => transaction<RestoreResult>('readwrite', (store, finish) => {
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        const { additions, result } = planRestore(keys.result, incoming);
+        for (const entry of additions) store.add(entry);
+        finish(result);
+      };
+    }),
     delete: (key) => transaction<void>('readwrite', (store, finish) => {
       store.delete(key);
       finish();
@@ -172,6 +210,15 @@ export class HistoryLibrary {
       ...(options !== undefined ? { options: { ...options } } : {}),
       ...(tokenBudget !== undefined ? { tokenBudget } : {}),
     });
+  }
+
+  async backup(): Promise<string> {
+    return JSON.stringify({ format: 'distill-history', version: 1, entries: await this.list() }, null, 2);
+  }
+
+  async restore(text: string): Promise<RestoreResult> {
+    const { parseHistoryBackup } = await import('./historyBackup.ts');
+    return this.repo.restore(parseHistoryBackup(text));
   }
 
   async remove(key: string): Promise<void> {

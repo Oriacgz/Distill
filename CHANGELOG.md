@@ -2,6 +2,14 @@
 
 All notable changes to Distill are documented here. The changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/).
 
+## [2.6.0] - 2026-12-08
+
+- Preview exports and redact literal text from the loaded conversation.
+- Search the current conversation, jump to matches, and select matches with context.
+- Review compaction with source messages and pin decisions or requirements before trimming.
+- Back up and restore versioned history snapshots with duplicate detection.
+- Open a print-friendly view for offline PDF saving in Chrome and Brave.
+
 ## [2.5.1] - 2026-12-08
 
 - Verify desktop Brave on Windows with the 19-test browser suite, including native side-panel opening from ChatGPT SELECT.

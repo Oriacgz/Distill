@@ -448,3 +448,123 @@ test('Switching chats clears cached compaction even with the same selection inde
     await context.close();
   }
 });
+
+test('Search selects matching messages and preview redacts the export and print view', async () => {
+  const { context, extId } = await launchWithExtension();
+  try {
+    await context.route('https://chatgpt.com/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: '<title>Preview fixture</title><main>' +
+        '<div data-message-author-role="user">First question</div>' +
+        '<div data-message-author-role="assistant"><p>Secret reference ALPHA-123</p></div>' +
+        '<div data-message-author-role="user">Last question</div></main>',
+    }));
+    const chat = await context.newPage();
+    await chat.goto('https://chatgpt.com/c/preview');
+    await expect(chat.locator('#aice-select-btn')).toBeVisible();
+    const panel = await context.newPage();
+    await panel.goto(`chrome-extension://${extId}/panel.html`);
+    await expect(panel.locator('#counter')).toHaveText('3/3');
+    await panel.locator('#chat-search').fill('alpha-123');
+    await expect(panel.locator('#chat-search-count')).toHaveText('1 match');
+    await panel.locator('#chat-search-next').click();
+    await expect(panel.locator('button.row[data-index="1"]')).toBeFocused();
+    await panel.locator('#chat-search-context').selectOption('1');
+    await panel.locator('#chat-search-select').click();
+    await expect(panel.locator('#counter')).toHaveText('3/3');
+    await panel.locator('#chat-search-context').selectOption('0');
+    await panel.locator('#chat-search-select').click();
+    await expect(panel.locator('#counter')).toHaveText('1/3');
+
+    await panel.locator('#preview-btn').click();
+    await expect(panel.locator('#preview-transcript')).toContainText('ALPHA-123');
+    await panel.locator('#preview-redaction').fill('ALPHA-123');
+    await panel.locator('#preview-redact').click();
+    await expect(panel.locator('#preview-transcript')).toContainText('[REDACTED]');
+    const [download] = await Promise.all([
+      panel.waitForEvent('download'),
+      panel.locator('#preview-export').click(),
+    ]);
+    const markdown = readFileSync(await download.path() ?? '', 'utf8');
+    expect(markdown).toContain('[REDACTED]');
+    expect(markdown).not.toMatch(/ALPHA-123|First question|Last question/);
+
+    await panel.locator('#preview-btn').click();
+    const [printView] = await Promise.all([
+      context.waitForEvent('page'),
+      panel.locator('#preview-print').click(),
+    ]);
+    await expect(printView.locator('.print-help')).toContainText('Save as PDF');
+    await expect(printView.locator('body')).toContainText('[REDACTED]');
+    await expect(printView.locator('body')).not.toContainText('ALPHA-123');
+  } finally {
+    await context.close();
+  }
+});
+
+test('Compaction review links a decision to its source and keeps a pin under budget pressure', async () => {
+  const { context, extId } = await launchWithExtension();
+  try {
+    const worker = context.serviceWorkers().find((candidate) => candidate.url().startsWith(`chrome-extension://${extId}/`));
+    if (worker === undefined) throw new Error('Distill service worker missing');
+    await worker.evaluate(async () => chrome.storage.local.set({ settings: { tokenBudget: 100 } }));
+    const decision = "We decided to keep the original queue and include the complete diagnostic context with each work item.";
+    await context.route('https://chatgpt.com/**', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: '<main><div data-message-author-role="user">' + decision +
+        '</div><div data-message-author-role="assistant"><p>Understood.</p></div></main>',
+    }));
+    const chat = await context.newPage();
+    await chat.goto('https://chatgpt.com/c/review');
+    await expect(chat.locator('#aice-select-btn')).toBeVisible();
+    const panel = await context.newPage();
+    await panel.goto(`chrome-extension://${extId}/panel.html`);
+    await expect(panel.locator('#counter')).toHaveText('2/2');
+    await panel.locator('#compact-review').click();
+    const item = panel.locator('.compaction-review-item').filter({ hasText: decision });
+    await expect(item).toContainText('decision · removed');
+    await item.locator('summary').click();
+    await expect(item.locator('details pre')).toHaveText(decision);
+    await item.getByLabel('Pin item').check();
+    await panel.getByRole('button', { name: 'Compact with pins' }).click();
+    await expect(panel.locator('#save-xml')).toBeVisible();
+    const [download] = await Promise.all([panel.waitForEvent('download'), panel.locator('#save-xml').click()]);
+    expect(readFileSync(await download.path() ?? '', 'utf8')).toContain(decision);
+    await expect(panel.locator('#status')).toContainText('protected content exceeds');
+  } finally {
+    await context.close();
+  }
+});
+
+test('History backup restores new snapshots and skips duplicate IDs', async () => {
+  const { context, extId } = await launchWithExtension();
+  try {
+    await context.route('https://claude.ai/**', (route) =>
+      route.fulfill({ body: CLAUDE_HTML, contentType: 'text/html; charset=utf-8' }),
+    );
+    const chat = await context.newPage();
+    await chat.goto('https://claude.ai/chat/backup');
+    await expect(chat.locator('#aice-select-btn')).toBeVisible();
+    const panel = await context.newPage();
+    await panel.goto(`chrome-extension://${extId}/panel.html`);
+    await expect(panel.locator('#counter')).toHaveText('4/4');
+    await Promise.all([panel.waitForEvent('download'), panel.locator('#export-btn').click()]);
+    await panel.locator('#history-btn').click();
+    await expect(panel.locator('.history-row')).toHaveCount(1);
+    const [download] = await Promise.all([
+      panel.waitForEvent('download'), panel.getByRole('button', { name: 'Back up history' }).click(),
+    ]);
+    const backup = JSON.parse(readFileSync(await download.path() ?? '', 'utf8'));
+    expect(backup.format).toBe('distill-history');
+    expect(backup.version).toBe(1);
+    backup.entries.push({ ...backup.entries[0], key: 'copy', conversation: { ...backup.entries[0].conversation, title: 'Restored snapshot' } });
+    await panel.locator('#history-restore-file').setInputFiles({
+      name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)),
+    });
+    await expect(panel.locator('#history-body [role="status"]')).toContainText('1 restored · 1 duplicates');
+    await expect(panel.locator('.history-row')).toHaveCount(2);
+    await expect(panel.locator('.history-row').filter({ hasText: 'Restored snapshot' })).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});

@@ -43,6 +43,21 @@
       <button id="invert-btn" class="filter-btn" data-filter="invert">Invert</button>
     </nav>
 
+    <div class="conversation-tools" role="search" aria-label="Search conversation">
+      <input id="chat-search" class="settings-text-input" type="search" aria-label="Find in conversation" placeholder="Find in conversation">
+      <div class="conversation-tool-actions">
+        <button id="chat-search-prev" type="button" class="header-btn" aria-label="Previous match">↑</button>
+        <button id="chat-search-next" type="button" class="header-btn" aria-label="Next match">↓</button>
+        <output id="chat-search-count" aria-live="polite"></output>
+        <select id="chat-search-context" class="settings-select-sm" aria-label="Messages around each match">
+          <option value="0">Matches only</option>
+          <option value="1">±1 message</option>
+          <option value="2">±2 messages</option>
+        </select>
+        <button id="chat-search-select" type="button" class="header-btn">Select matches</button>
+      </div>
+    </div>
+
     <!-- Loading progress bar -->
     <div id="bar-wrap" role="progressbar" aria-label="Loading progress">
       <div id="bar"></div>
@@ -62,6 +77,8 @@
           <span id="counter">0 of 0</span>
         </label>
         <button id="expand-toggle" type="button" class="link-btn">Expand</button>
+        <button id="preview-btn" type="button" class="link-btn">Preview</button>
+        <button id="compact-review" type="button" class="link-btn">Review compaction</button>
         <div class="spacer"></div>
         <button id="settings-btn" type="button" class="icon-btn" title="Settings" aria-label="Settings">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
@@ -82,6 +99,33 @@
         <button id="export-btn" type="button" class="primary-btn" data-format="md">EXPORT</button>
       </div>
     </div>
+
+    <dialog id="preview-dialog" class="work-dialog" aria-labelledby="preview-title">
+      <h2 id="preview-title">Export preview</h2>
+      <p id="preview-summary" aria-live="polite"></p>
+      <pre id="preview-transcript" tabindex="0"></pre>
+      <label for="preview-redaction">Text to redact from the loaded chat</label>
+      <div class="conversation-tool-actions">
+        <input id="preview-redaction" class="settings-text-input" type="text" autocomplete="off" spellcheck="false">
+        <button id="preview-redact" type="button" class="header-btn">Apply redaction</button>
+      </div>
+      <p>Redactions are case-sensitive and apply to this loaded copy. Reload to discard edits.</p>
+      <form method="dialog" class="conversation-tool-actions">
+        <button id="preview-export" type="button" class="primary-btn">Export selection</button>
+        <button id="preview-print" type="button" class="header-btn">Print / Save PDF</button>
+        <button class="header-btn">Done</button>
+      </form>
+    </dialog>
+
+    <dialog id="compaction-review-dialog" class="work-dialog" aria-labelledby="compaction-review-title">
+      <h2 id="compaction-review-title">Review compaction</h2>
+      <p>Pin decisions or requirements to keep them in full. Rules are always kept.</p>
+      <div id="compaction-review-items"></div>
+      <form method="dialog" class="conversation-tool-actions">
+        <button class="header-btn" value="cancel">Cancel</button>
+        <button class="header-btn" value="apply">Compact with pins</button>
+      </form>
+    </dialog>
 
     <!-- Format dropdown menu -->
     <div id="format-menu" class="dropdown-menu hidden" role="menu">

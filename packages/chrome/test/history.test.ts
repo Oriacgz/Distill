@@ -52,6 +52,17 @@ describe('Phase E1: eviction', () => {
 });
 
 describe('History snapshots', () => {
+  it('rejects invalid backups before changing history and preserves entries at capacity', async () => {
+    const existing = Array.from({ length: 200 }, (_, i) => entry('old-' + i, '2025-01-01T00:00:00Z', conv('a', 'Saved', 'x')));
+    const lib = new HistoryLibrary(createMemoryRepo(existing));
+    const incoming = entry('new', '2026-01-01T00:00:00Z', conv('b', 'New', 'y'));
+    const backup = { format: 'distill-history', version: 1, entries: [incoming, { key: 'broken' }] };
+    await expect(lib.restore(JSON.stringify(backup))).rejects.toThrow('not a valid Distill history backup');
+    await expect(lib.restore(JSON.stringify({ ...backup, entries: [incoming, existing[0]] })))
+      .resolves.toEqual({ added: 0, duplicates: 1, full: 1 });
+    expect((await lib.list()).map((item) => item.key)).toEqual(existing.map((item) => item.key));
+  });
+
   it('preserves earlier snapshots and keeps XML with the export that created it', async () => {
     const repo = createMemoryRepo();
     const lib = new HistoryLibrary(repo);

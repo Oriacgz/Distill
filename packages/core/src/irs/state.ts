@@ -19,6 +19,7 @@ export interface CompiledState {
 
 export class StateGraphCompiler {
   private readonly constraints = new Map<string, string>();
+  private readonly constraintSources = new Map<string, number>();
   private readonly decisions: AtomicKnowledgeUnit[] = [];
   private readonly codeAssets = new Map<string, CodeAssetAKU>();
   private readonly requirements: AtomicKnowledgeUnit[] = [];
@@ -66,7 +67,10 @@ export class StateGraphCompiler {
       const values = new Set(history.map(({ value }) => value));
       const choice = values.size === 1 ? latest : this.resolvedChoices.get(key);
       if (choice !== undefined && values.has(choice)) {
-        this.constraints.set('CONFIG_' + key.toUpperCase(), key + ' = ' + choice);
+        const id = 'CONFIG_' + key.toUpperCase();
+        this.constraints.set(id, key + ' = ' + choice);
+        const origin = [...history].reverse().find((entry) => entry.value === choice);
+        if (origin !== undefined) this.constraintSources.set(id, origin.turn);
       } else {
         conflicts.push({ key, history });
       }
@@ -74,6 +78,7 @@ export class StateGraphCompiler {
     return {
       graph: {
         constraints: this.constraints,
+        constraintSources: this.constraintSources,
         decisions: this.decisions,
         codeAssets: this.codeAssets,
         requirements: this.requirements,
@@ -89,10 +94,13 @@ export class StateGraphCompiler {
       for (const [id, stmt] of this.constraints.entries()) {
         if (stmt.toLowerCase().includes(key.slice(0, 24))) {
           this.constraints.delete(id);
+          this.constraintSources.delete(id);
         }
       }
     }
-    this.constraints.set(`RULE_${aku.id}`, aku.statement);
+    const id = `RULE_${aku.id}`;
+    this.constraints.set(id, aku.statement);
+    if (aku.turn !== undefined) this.constraintSources.set(id, aku.turn);
   }
 
   private processConfigKey(aku: AtomicKnowledgeUnit): void {

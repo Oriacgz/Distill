@@ -297,6 +297,15 @@ figure.math figcaption,figure.chart figcaption{font-size:.75rem;color:${t.metaTe
 img{max-width:100%;border-radius:4px}`;
 }
 
+function webUrl(value: string): string | null {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? escapeHtml(url.href) : null;
+  } catch {
+    return null;
+  }
+}
+
 function partToHtml(p: Part, offline: boolean): string {
   switch (p.kind) {
     case 'text':
@@ -324,8 +333,11 @@ function partToHtml(p: Part, offline: boolean): string {
       return `<details class="thinking"><summary>thinking</summary><p>${escapeHtml(p.text)}</p></details>`;
     case 'toolUse':
       return `<details class="thinking"><summary>tool: ${escapeHtml(p.name)}</summary><pre><code>input: ${escapeHtml(p.input)}\n\noutput: ${escapeHtml(p.output)}</code></pre></details>`;
-    case 'searchSource':
-      return `<blockquote class="src"><a href="${escapeHtml(p.url)}">${escapeHtml(p.title)}</a></blockquote>`;
+    case 'searchSource': {
+      const url = webUrl(p.url);
+      const title = escapeHtml(p.title);
+      return `<blockquote class="src">${url === null ? title : `<a href="${url}">${title}</a>`}</blockquote>`;
+    }
     case 'image':
       if (offline && !/^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i.test(p.src)) {
         return '<p>[Image omitted from offline export] ' + escapeHtml(p.alt) + '</p>';
@@ -336,9 +348,8 @@ function partToHtml(p: Part, offline: boolean): string {
 
 export function exportHtml(c: Conversation, o: ExportOptions = defaultExportOptions): string {
   const date = c.createdAt !== undefined ? escapeHtml(c.createdAt) : '';
-  const link = o.includeConversationLink && c.url !== undefined
-    ? ` <a href="${escapeHtml(c.url)}">view original</a>`
-    : '';
+  const sourceUrl = o.includeConversationLink && c.url !== undefined ? webUrl(c.url) : null;
+  const link = sourceUrl === null ? '' : ` <a href="${sourceUrl}">view original</a>`;
   const theme = themeForSource(c.source, o.colorScheme);
   const msgs = filteredMessages(c, o)
     .map((m) => {
@@ -355,8 +366,20 @@ export function exportHtml(c: Conversation, o: ExportOptions = defaultExportOpti
     ...(o.offlineHtml === true ? [`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">`] : []),
     `<title>${escapeHtml(c.title)}</title>`,
     `<style>${themeCss(theme, o.colorScheme)}</style>`,
+    ...(o.printLayout === true ? [`<style>
+      .print-help { margin: 1rem auto; max-width: 56rem; padding: 0 1rem; }
+      @media print {
+        @page { margin: 15mm; }
+        body { background: white; color: black; }
+        .print-help { display: none; }
+        pre, code { white-space: pre-wrap; overflow-wrap: anywhere; }
+        h1, .role { break-after: avoid; }
+        img, tr { break-inside: avoid; }
+      }
+    </style>`] : []),
     '</head>',
     '<body>',
+    ...(o.printLayout === true ? ['<p class="print-help">Open your browser’s Print dialog and choose Save as PDF.</p>'] : []),
     o.includeTitle
       ? `<header class="meta"><h1>${escapeHtml(c.title)} <span class="source-badge">${escapeHtml(theme.name)}</span></h1>${date !== '' ? `<time>${date}</time>` : ''} <span>source: ${escapeHtml(c.source)}</span>${link}</header>`
       : '',

@@ -1417,3 +1417,15 @@ input[type='checkbox'] {
   font-weight: 600;
 }
 .dialog-actions .primary:hover { background: var(--accent-dim); }
+
+.conversation-tools { padding: 0.4rem 0.6rem; display: grid; gap: 0.4rem; }
+.conversation-tools input { min-width: 0; width: 100%; box-sizing: border-box; }
+.conversation-tool-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; }
+.work-dialog { width: min(28rem, calc(100% - 2rem)); max-height: 85vh; box-sizing: border-box; padding: 1rem; background: var(--surface); color: var(--fg); border: 1px solid var(--border); border-radius: 0.6rem; }
+.work-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.work-dialog h2 { margin-top: 0; }
+.work-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#preview-transcript, #compaction-review-items { max-height: 48vh; overflow: auto; padding: 0.6rem; background: var(--bg); border: 1px solid var(--border); border-radius: 0.3rem; }
+#compaction-review-items { margin-bottom: 0.6rem; }
+.compaction-review-item { padding: 0.5rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.compaction-review-item p { margin: 0.25rem 0; }
