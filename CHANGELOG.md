@@ -1,6 +1,32 @@
 # Changelog
 
-All notable changes to AI Chat Exporter are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [SemVer](https://semver.org/).
+All notable changes to Distill are documented here. The changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [SemVer](https://semver.org/).
+
+## [2.5.1] - 2026-12-08
+
+- Verify desktop Brave on Windows with the 19-test browser suite, including native side-panel opening from ChatGPT SELECT.
+- Document Brave installation and allow the browser suite to use an installed Brave executable.
+
+## [2.5.0] - 2026-12-08
+
+- Save each export as a separate history snapshot with its own selection, options, and resolved compaction.
+- Preserve existing history records during the IndexedDB upgrade and offer in-memory history for the open panel.
+- Honor the Conversation Link setting in JSON and add an offline HTML option that omits remote images.
+- Refresh the history list after saves and hide cached XML actions when switching conversations.
+
+## [2.4.0] - 2026-12-08
+
+- Show capture scope and limits for single and batch exports.
+- Scope selection presets, capture progress, and compaction results to the current conversation.
+- Resolve or skip batch compaction conflicts and cancel an active capture or compaction.
+
+## [2.3.0] - 2026-12-08
+
+- Preserve active code during compaction and keep distinct named files.
+- Preserve configuration values and report conflicts in transcript order.
+- Escape XML and use fitted data directly for Project Instructions.
+- Support ChatGPT's Chat / Work message layout.
+- Package a versioned ZIP and SHA-256 file for GitHub Releases.
 
 ## [2.2.0] — 2026-09-27
 

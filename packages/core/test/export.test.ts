@@ -139,6 +139,8 @@ describe('Phase 2 golden exports', () => {
     expect(mdOn).toContain('url: "https://claude.ai/chat/abc123"');
     // Off by default / flag off: no url line.
     expect(exportMarkdown(linked, defaultExportOptions)).not.toContain('url:');
+    expect(JSON.parse(exportJson(linked, defaultExportOptions))).not.toHaveProperty('url');
+    expect(JSON.parse(exportJson(linked, on))).toHaveProperty('url', linked.url);
     expect(exportMarkdown(linked, OFF)).not.toContain('url:');
     // No URL on the conversation → no line, even when enabled.
     expect(exportMarkdown(conv, on)).not.toContain('url:');

@@ -297,7 +297,7 @@ figure.math figcaption,figure.chart figcaption{font-size:.75rem;color:${t.metaTe
 img{max-width:100%;border-radius:4px}`;
 }
 
-function partToHtml(p: Part): string {
+function partToHtml(p: Part, offline: boolean): string {
   switch (p.kind) {
     case 'text':
       return `<p>${escapeHtml(p.text)}</p>`;
@@ -327,6 +327,9 @@ function partToHtml(p: Part): string {
     case 'searchSource':
       return `<blockquote class="src"><a href="${escapeHtml(p.url)}">${escapeHtml(p.title)}</a></blockquote>`;
     case 'image':
+      if (offline && !/^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i.test(p.src)) {
+        return '<p>[Image omitted from offline export] ' + escapeHtml(p.alt) + '</p>';
+      }
       return `<img src="${escapeHtml(p.src)}" alt="${escapeHtml(p.alt)}" />`;
   }
 }
@@ -341,7 +344,7 @@ export function exportHtml(c: Conversation, o: ExportOptions = defaultExportOpti
     .map((m) => {
       const ts = o.includeTimestamps ? timestampOf(m.createdAt) : '';
       const time = ts === '' ? '' : ` <time>${escapeHtml(ts)}</time>`;
-      return `<section class="msg ${m.role}">\n  <div class="role">${m.role === 'user' ? 'User' : 'Assistant'}${time}</div>\n  ${m.parts.map(partToHtml).join('\n  ')}\n</section>`;
+      return `<section class="msg ${m.role}">\n  <div class="role">${m.role === 'user' ? 'User' : 'Assistant'}${time}</div>\n  ${m.parts.map((part) => partToHtml(part, o.offlineHtml === true)).join('\n  ')}\n</section>`;
     })
     .join('\n');
   return [
@@ -349,6 +352,7 @@ export function exportHtml(c: Conversation, o: ExportOptions = defaultExportOpti
     '<html lang="en">',
     '<head>',
     '<meta charset="utf-8" />',
+    ...(o.offlineHtml === true ? [`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">`] : []),
     `<title>${escapeHtml(c.title)}</title>`,
     `<style>${themeCss(theme, o.colorScheme)}</style>`,
     '</head>',

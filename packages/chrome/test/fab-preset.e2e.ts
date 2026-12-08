@@ -6,28 +6,11 @@
 // restriction that motivated the relay.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import { launchWithExtension } from './launch-extension.ts';
 
 const FIXTURES = join(process.cwd(), 'packages', 'chrome', 'test', 'fixtures');
 const CLAUDE_HTML = readFileSync(join(FIXTURES, 'chat.html'), 'utf8');
-const DIST = join(process.cwd(), 'dist');
-
-async function launchWithExtension(): Promise<{ context: BrowserContext; extId: string }> {
-  const context = await chromium.launchPersistentContext('', {
-    headless: false,
-    channel: 'chromium',
-    args: [
-      `--disable-extensions-except=${DIST}`,
-      `--load-extension=${DIST}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-    ],
-  });
-  let [sw] = context.serviceWorkers();
-  if (sw === undefined) sw = await context.waitForEvent('serviceworker', { timeout: 15_000 });
-  const extId = new URL(sw.url()).host;
-  return { context, extId };
-}
 
 test('FAB SELECT preset reaches the panel through the service-worker relay', async () => {
   test.setTimeout(60_000);
@@ -67,8 +50,10 @@ test('FAB SELECT preset reaches the panel through the service-worker relay', asy
   expect(sw).toBeDefined();
   if (sw === undefined) throw new Error('service worker missing');
   const relayed = await sw.evaluate(async () => {
-    const v = await chrome.storage.session.get('aice_preset');
-    return v.aice_preset;
+    const [tab] = await chrome.tabs.query({ url: 'https://claude.ai/chat/fab-e2e' });
+    const key = 'aice_preset:' + tab?.id;
+    const v = await chrome.storage.session.get(key);
+    return v[key];
   });
   expect(relayed).toBe('all');
 

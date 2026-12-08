@@ -1,4 +1,6 @@
 // 3.1/3.2 Side panel: export actions, format selector, filter tabs, options drawer, PDF opt-in, progress bar.
+import type { HistoryEntry } from './history.ts';
+import { filteredMessages } from '@aice/core/export/options';
 import { exportCsv } from '@aice/core/export/csv';
 import { exportFilename } from '@aice/core/export/filename';
 import { exportJson } from '@aice/core/export/json';
@@ -10,7 +12,7 @@ import { exportIrsMarkdown } from '@aice/core/export/irs-md';
 import { exportHtml } from '@aice/core/export/html';
 import { initList } from './list.ts';
 import { download, copyToClipboard } from './download.ts';
-import { compact } from './compact.ts';
+import { compact, runCompaction, terminateIrsWorker } from './compact.ts';
 import { initTrimDiff, clearTrim } from './trim.ts';
 import { initHistoryView } from './historyView.ts';
 import {
@@ -42,43 +44,61 @@ import {
   isErrorStatus,
   showErrorBanner,
 } from './bindings-actions.ts';
-import type { ContentResponse, IrsRequest, IrsResponse, Progress } from '../protocol.ts';
+import { presetKey, type ContentResponse, type Progress, type SelectionPreset } from '../protocol.ts';
 
 const store: SettingsStore = chromeSettingsStore(chrome.storage);
 
 /** E1: persist an export to the local history library (lazy; failures are non-fatal). */
-function recordExport(conv: Conversation, formats: string[], xml?: string): void {
-  void import('./history.ts')
-    .then(({ HistoryLibrary, createIndexedDbRepo }) => new HistoryLibrary(createIndexedDbRepo()).save(conv, formats, xml))
+async function recordExport(conv: Conversation, formats: string[], xml?: string, options = exportOptions()): Promise<void> {
+  const { persistentHistory, tokenBudget } = getState().settings;
+  await import('./history.ts')
+    .then(({ getHistoryLibrary }) => getHistoryLibrary(persistentHistory).save(conv, formats, xml, options, tokenBudget))
+    .then(() => document.getElementById('history-body')?.dispatchEvent(new Event('history-saved')))
     .catch(() => {});
 }
 
 /** E2: batch-export every supported tab with the current format. */
-let batchCancelled = false;
+let batchRun: AbortController | null = null;
+let panelLoad: AbortController | null = null;
+let loadedTabId: number | undefined;
+let captureRequest: { tabId: number; requestId: string } | null = null;
 async function runBatchExport(format: Format): Promise<void> {
+  if (batchRun !== null || getState().busy !== null) return;
   if (format === 'pdf') {
     const ok = await pdfGate();
     if (!ok) return;
   }
-  batchCancelled = false;
+  const controller = new AbortController();
+  batchRun = controller;
+  const { signal } = controller;
+  const { lazy, settings } = getState();
+  const options = exportOptions();
+  panelLoad?.abort();
   setState({ busy: 'batch', status: 'Batch export…' });
   try {
     const { runBatch } = await import('./batch.ts');
-    const { HistoryLibrary, createIndexedDbRepo } = await import('./history.ts');
-    const library = new HistoryLibrary(createIndexedDbRepo());    const summary = await runBatch(
+    const { getHistoryLibrary } = await import('./history.ts');
+    const library = getHistoryLibrary(settings.persistentHistory);
+    const summary = await runBatch(
       {
         tabsQuery: (q) => chrome.tabs.query(q) as Promise<{ id: number; url: string }[]>,
         sendMessage: (tabId, message) => chrome.tabs.sendMessage(tabId, message).catch(() => null),
+        capture: (tabId) => requestCapture(tabId, lazy, signal),
         activate: async (tabId) => {
           await chrome.tabs.update(tabId, { active: true }).catch(() => {});
         },
         produce: async (conversation, _tabId, index) => {
           const stem = `${exportFilename(conversation.title, '').replace(/\.$/, '')}-${String(index + 1).padStart(2, '0')}`;
-          const xml = format === 'irs-xml' || format === 'irs-md' ? await compactFor(conversation) : undefined;
-          await produce(format, conversation, stem, xml);
-          await library.save(conversation, [format], xml);
+          const irs = format === 'irs-xml' || format === 'irs-md'
+            ? await runCompaction({ ...conversation, messages: filteredMessages(conversation, options) },
+              settings.tokenBudget, signal, undefined, () => controller.abort())
+            : undefined;
+          signal.throwIfAborted();
+          const xml = irs?.xml;
+          await produce(format, conversation, stem, xml, options);
+          await library.save(conversation, [format], xml, options, settings.tokenBudget).catch(() => {});
         },
-        isCancelled: () => batchCancelled,
+        isCancelled: () => signal.aborted,
       },
       (p) => {
         setState({ progress: { done: p.done, total: p.total } });
@@ -100,12 +120,13 @@ async function runBatchExport(format: Format): Promise<void> {
   } catch (e) {
     setState({ status: `Batch failed: ${e instanceof Error ? e.message : String(e)}`, progress: null });
   } finally {
+    batchRun = null;
     setState({ busy: null });
   }
 }
 
 /** 2.1: expandable per-tab ✓/✗ list shown after a batch run. textContent-only. */
-function renderBatchResults(summary: { ok: number; failed: number; cancelled: boolean; succeeded: { tabId: number; title: string }[]; errors: { tabId: number; message: string }[] }): void {
+function renderBatchResults(summary: { ok: number; failed: number; cancelled: boolean; succeeded: { tabId: number; title: string; capture?: string | undefined }[]; errors: { tabId: number; message: string }[] }): void {
   const host = document.getElementById('batch-results');
   if (host === null) return;
   host.textContent = '';
@@ -127,7 +148,7 @@ function renderBatchResults(summary: { ok: number; failed: number; cancelled: bo
   for (const s of summary.succeeded) {
     const line = document.createElement('div');
     line.className = 'batch-result-line batch-ok';
-    line.textContent = `✓ ${s.title}`;
+    line.textContent = `✓ ${s.title}${s.capture === undefined ? '' : ' · ' + captureLabel(s.capture)}`;
     body.append(line);
   }
   for (const e of summary.errors) {
@@ -137,28 +158,6 @@ function renderBatchResults(summary: { ok: number; failed: number; cancelled: bo
     body.append(line);
   }
   host.append(toggle, body);
-}
-
-/** Fresh compaction for an arbitrary conversation (batch path; no panel cache). */
-function compactFor(conv: Conversation): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const w = new Worker(chrome.runtime.getURL('irs.worker.js'));
-    const onMsg = (e: MessageEvent<IrsResponse>): void => {
-      const r = e.data;
-      if (r.type === 'done') {
-        w.removeEventListener('message', onMsg);
-        w.terminate();
-        resolve(r.xml);
-      } else if (r.type === 'error') {
-        w.removeEventListener('message', onMsg);
-        w.terminate();
-        reject(new Error(r.message));
-      }
-    };
-    w.addEventListener('message', onMsg);
-    const s = getState().settings;
-    w.postMessage({ type: 'start', conversation: conv, windowTokens: s.windowW, strideTokens: s.strideS, budgetTokens: s.tokenBudget } satisfies IrsRequest);
-  });
 }
 
 const MIME: Record<Format, string> = {
@@ -237,6 +236,7 @@ function exportOptions(): PdfPayloadOptions {
     includeSearchSources: s.includeSearchSources,
     includeArtifacts: s.includeArtifacts,
     includeImages: s.includeImages,
+    offlineHtml: s.offlineHtml,
     includeTitle: s.includeTitle,
     includeConversationLink: s.includeConversationLink,
     includeTimestamps: s.includeTimestamps,
@@ -252,8 +252,7 @@ function exportOptions(): PdfPayloadOptions {
  * `stemOverride` replaces the template filename (used by batch mode for -01/-02 suffixes);
  * IRS formats always recompute since the cache is per-conversation.
  */
-async function produce(format: Format, conv: Conversation, stemOverride?: string, xmlPrecomputed?: string): Promise<void> {
-  const o = exportOptions();
+async function produce(format: Format, conv: Conversation, stemOverride?: string, xmlPrecomputed?: string, o = exportOptions()): Promise<void> {
   const stem = (stemOverride ?? exportName('')).replace(/\.$/, '');
   const name = (ext: string): string => `${stem}.${ext}`;
   switch (format) {
@@ -291,7 +290,7 @@ async function produce(format: Format, conv: Conversation, stemOverride?: string
     case 'instructions': {
       // Lazy: pulls the IRS engine (tiktoken tables) — must stay out of the main chunk.
       const { exportProjectInstructions } = await import('@aice/core/export/instructions');
-      download(name('md'), MIME.instructions, exportProjectInstructions(conv));
+      download(name('md'), MIME.instructions, exportProjectInstructions({ ...conv, messages: filteredMessages(conv, o) }));
       break;
     }
     case 'pdf': {
@@ -311,7 +310,7 @@ async function produce(format: Format, conv: Conversation, stemOverride?: string
   }
 }
 
-async function runExport(format: Format): Promise<void> {
+async function runExport(format: Format, archive?: HistoryEntry): Promise<void> {
   const conv = selectedConversation();
   if (conv === null || conv.messages.length === 0) {
     setState({ status: 'Load a conversation and select at least one message first.' });
@@ -322,18 +321,25 @@ async function runExport(format: Format): Promise<void> {
     if (!ok) return;
   }
   // Copy to Clipboard setting: EXPORT copies (where the format allows) instead of downloading.
-  if (getState().settings.copyClipboard && COPYABLE_FORMATS.includes(format)) {
+  if (archive === undefined && getState().settings.copyClipboard && COPYABLE_FORMATS.includes(format)) {
     await runCopy(format);
     return;
   }
   const t0 = performance.now();
+  const options = archive?.options ?? exportOptions();
   setState({ busy: format, status: `Exporting ${format.toUpperCase()}…` });
   try {
-    await produce(format, conv, exportName(''));
+    const irs = format === 'irs-xml' || format === 'irs-md';
+    let xml = archive?.xml;
+    if (irs && archive !== undefined && xml === undefined) {
+      const input = { ...conv, messages: filteredMessages(conv, options) };
+      xml = (await runCompaction(input, archive.tokenBudget ?? getState().settings.tokenBudget, AbortSignal.timeout(120_000))).xml;
+    }
+    await produce(format, conv, exportName(''), xml, options);
     setState({
       status: `${format.toUpperCase()} downloaded (${((performance.now() - t0) / 1000).toFixed(1)}s)`,
     });
-    recordExport(conv, [format], format === 'irs-xml' || format === 'irs-md' ? (getState().lastIrsXml ?? undefined) : undefined);
+    await recordExport(conv, [format], irs ? (xml ?? getState().lastIrsXml ?? undefined) : undefined, options);
     if (getState().settings.autoClose) autoCloseAfterExport();
   } catch (e) {
     setState({ status: `Export failed: ${e instanceof Error ? e.message : String(e)}` });
@@ -393,7 +399,7 @@ async function activeTab(): Promise<number | null> {
     const res = await chrome.tabs.sendMessage(tab.id, { type: 'detect' }).catch(() => null);
     if (res !== null) return tab.id;
   }
-  const supportedTabs = (await chrome.tabs.query({ url: SUPPORTED_URLS }).catch(() => [])) as { id?: number }[];
+  const supportedTabs = (await chrome.tabs.query({ url: SUPPORTED_URLS, currentWindow: true }).catch(() => [])) as { id?: number }[];
   for (const t of supportedTabs) {
     if (t.id !== undefined) {
       const res = await chrome.tabs.sendMessage(t.id, { type: 'detect' }).catch(() => null);
@@ -403,58 +409,81 @@ async function activeTab(): Promise<number | null> {
   return tab?.id ?? null;
 }
 
-async function load(preset?: 'all' | 'user' | 'assistant' | 'none', targetTabId?: number): Promise<void> {
-  const tabId = targetTabId ?? (await activeTab());
-  if (tabId === null) {
-    setState({ status: 'Open a Claude, ChatGPT, Gemini or Copilot conversation tab first.' });
-    return;
+function captureLabel(status: string): string {
+  if (status === 'visible') return 'visible messages only';
+  if (status === 'limited') return 'capture limit reached';
+  return 'full history unverified';
+}
+
+async function requestCapture(tabId: number, lazy: boolean, signal: AbortSignal): Promise<ContentResponse | null> {
+  signal.throwIfAborted();
+  const requestId = crypto.randomUUID();
+  captureRequest = { tabId, requestId };
+  const deadline = AbortSignal.timeout(120_000);
+  const stop = AbortSignal.any([signal, deadline]);
+  const cancel = (): void => {
+    void chrome.tabs.sendMessage(tabId, { type: 'cancelCapture', requestId }).catch(() => {});
+  };
+  stop.addEventListener('abort', cancel, { once: true });
+  let release: (() => void) | undefined;
+  try {
+    return await Promise.race<ContentResponse | null>([
+      chrome.tabs.sendMessage(tabId, { type: 'getConversation', lazy, requestId }).catch(() => null),
+      new Promise((resolve) => {
+        release = () => resolve({ type: 'error', message: deadline.aborted ? 'Capture timed out.' : 'Capture cancelled.' });
+        stop.addEventListener('abort', release, { once: true });
+      }),
+    ]);
+  } finally {
+    stop.removeEventListener('abort', cancel);
+    if (release !== undefined) stop.removeEventListener('abort', release);
+    if (captureRequest?.requestId === requestId) captureRequest = null;
   }
-  setState({ status: 'Loading…', progress: null });
-  const detect = (await chrome.tabs.sendMessage(tabId, { type: 'detect' }).catch(() => null)) as ContentResponse | null;
-  if (detect === null || detect.type === 'error') {
-    setState({ status: 'Open a supported conversation tab first (then reload the page once after installing).' });
-    return;
+}
+
+async function load(preset?: SelectionPreset, targetTabId?: number): Promise<void> {
+  if (batchRun !== null) return;
+  panelLoad?.abort();
+  terminateIrsWorker();
+  const controller = new AbortController();
+  panelLoad = controller;
+  const { signal } = controller;
+  loadedTabId = undefined;
+  setState({ conversation: null, selection: [], status: 'Loading…', progress: null });
+  try {
+    const tabId = targetTabId ?? await activeTab();
+    if (signal.aborted) return;
+    if (tabId === null) {
+      setState({ status: 'Open a Claude, ChatGPT, Gemini or Copilot conversation tab first.' });
+      return;
+    }
+    const result = await requestCapture(tabId, getState().lazy, signal);
+    if (signal.aborted) return;
+    if (result?.type !== 'getConversation') {
+      const status = result?.type === 'error' ? (result.drift === true ? '⚠ ' : '') + result.message
+        : 'Open a supported conversation tab first (reload the page after installing).';
+      setState({ status, progress: null });
+      return;
+    }
+    const c = result.conversation;
+    const selection = c.messages.flatMap((message, index) =>
+      preset === 'none' || ((preset === 'user' || preset === 'assistant') && preset !== message.role) ? [] : [index]);
+    loadedTabId = tabId;
+    const scope = result.capture === undefined ? '' : ' · ' + captureLabel(result.capture);
+    setState({ conversation: c, source: c.source, selection,
+      status: c.messages.length + ' messages · ' + c.source + scope, progress: null });
+  } finally {
+    if (panelLoad === controller) panelLoad = null;
   }
-  const convRes = (await chrome.tabs
-    .sendMessage(tabId, { type: 'getConversation', lazy: getState().lazy })
-    .catch(() => null)) as ContentResponse | null;
-  if (convRes === null) {
-    setState({ status: 'Could not read the conversation.' });
-    return;
-  }
-  if (convRes.type === 'error') {
-    setState({
-      status: convRes.drift === true
-        ? `⚠ ${convRes.message}`
-        : convRes.message,
-    });
-    return;
-  }
-  if (convRes.type !== 'getConversation') return;
-  const c = convRes.conversation;
-  const sel = preset === 'none' ? [] :
-              preset === 'user' ? c.messages.flatMap((m, i) => m.role === 'user' ? [i] : []) :
-              preset === 'assistant' ? c.messages.flatMap((m, i) => m.role === 'assistant' ? [i] : []) :
-              c.messages.map((_, i) => i);
-  setState({
-    conversation: c,
-    source: c.source,
-    selection: sel,
-    status: `${c.messages.length} messages · ${c.source}`,
-    progress: null,
-  });
 }
 
 function bindProgressChannel(): void {
-  chrome.runtime.onMessage.addListener((msg: unknown) => {
-    if (
-      typeof msg === 'object' && msg !== null && 'type' in msg &&
-      (msg as { type: unknown }).type === 'progress' &&
-      'progress' in msg
-    ) {
-      const p = (msg as { progress: Progress }).progress;
-      setState({ progress: p, status: `Loading history… ${p.done}/${p.total}` });
-    }
+  chrome.runtime.onMessage.addListener((msg: unknown, sender) => {
+    if (typeof msg !== 'object' || msg === null || !('type' in msg) ||
+      msg.type !== 'progress' || !('requestId' in msg) || !('progress' in msg)) return;
+    if (sender.tab?.id !== captureRequest?.tabId || msg.requestId !== captureRequest?.requestId) return;
+    const progress = msg.progress as Progress;
+    setState({ progress, status: 'Loading history… ' + progress.done + '/' + progress.total });
   });
 }
 
@@ -477,7 +506,7 @@ function boot(): void {
   initTrimDiff();
   void hydrateSettings(store);
   bindActionHeader({
-    recordExport: (conv) => recordExport(conv, ['irs-xml'], getState().lastIrsXml ?? undefined),
+    recordExport: (conv) => { void recordExport(conv, ['irs-xml'], getState().lastIrsXml ?? undefined); },
     runExport,
     runCopy,
     activeTab,
@@ -509,77 +538,76 @@ function boot(): void {
     });
   }
 
-  // Content script communication
-  // Preset handoff state: the FAB's applyPreset can arrive before/while the
-  // initial load() runs; these make the latest preset win deterministically.
-  let wantedPreset: 'all' | 'user' | 'assistant' | 'none' | undefined;
-  let inFlightLoad: Promise<void> | null = null;
-
+  // Only the current window's active host tab can drive this panel.
+  let livePreset = false;
   chrome.runtime.onMessage.addListener((msg: unknown, sender) => {
-    if (typeof msg === 'object' && msg !== null && 'type' in msg) {
-      const m = msg as { type: string; preset?: 'all' | 'user' | 'assistant' | 'none'; format?: Format };
-      const senderTabId =
-        sender && typeof sender === 'object' && 'tab' in sender && (sender as { tab?: { id?: number } }).tab?.id
-          ? (sender as { tab?: { id?: number } }).tab?.id
-          : undefined;
-      if (m.type === 'closeSidePanel') {
-        onSelectNone();
-        setState({ conversation: null, lastIrsXml: null });
+    if (typeof msg !== 'object' || msg === null || !('type' in msg) || sender.tab?.id === undefined) return;
+    const tabId = sender.tab.id;
+    const m = msg as { type: string; preset?: SelectionPreset; format?: Format };
+    if (!['closeSidePanel', 'applyPreset', 'setFormat', 'triggerExport'].includes(m.type)) return;
+    void (async () => {
+      const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (active?.id !== tabId && (active?.url?.startsWith(chrome.runtime.getURL('')) !== true ||
+        loadedTabId !== tabId)) return;
+      if (m.type === 'applyPreset' && m.preset !== undefined) {
+        livePreset = true;
+        if (m.preset === 'none') {
+          panelLoad?.abort();
+          onSelectNone();
+        } else {
+          void load(m.preset, tabId);
+        }
+      } else if (m.type === 'closeSidePanel') {
+        panelLoad?.abort();
+        batchRun?.abort();
+        terminateIrsWorker();
+        setState({ conversation: null, selection: [] });
         hideXmlActions();
         window.close();
-      } else if (m.type === 'applyPreset' && m.preset) {
-        wantedPreset = m.preset;
-        void chrome.storage.session.set({ aice_preset: m.preset }).catch(() => {});
-        if (getState().conversation === null || senderTabId !== undefined) {
-          if (inFlightLoad === null) inFlightLoad = load(m.preset, senderTabId).finally(() => { inFlightLoad = null; });
-          void inFlightLoad;
-        } else {
-          if (m.preset === 'all')       onSelectAll();
-          else if (m.preset === 'user') onSelectByRole('user');
-          else if (m.preset === 'assistant') onSelectByRole('assistant');
-          else if (m.preset === 'none') onSelectNone();
-        }
-      } else if (m.type === 'setFormat' && m.format) {
+      } else if (loadedTabId === tabId && m.type === 'setFormat' && m.format !== undefined) {
         setState({ format: m.format });
-      } else if (m.type === 'triggerExport') {
+      } else if (loadedTabId === tabId && m.type === 'triggerExport' && getState().busy === null) {
         void runExport(m.format ?? getState().format);
       }
-    }
+    })().catch(() => {});
   });
 
-  // Auto-load conversation on open with initial preset if any
   void (async () => {
-    const data = (await chrome.storage.session.get(['aice_preset', 'aice_tab_id']).catch(() => ({}))) as {
-      aice_preset?: unknown;
-      aice_tab_id?: unknown;
-    };
-    let p = typeof data.aice_preset === 'string' ? (data.aice_preset as 'all' | 'user' | 'assistant' | 'none') : undefined;
-    const targetTabId = typeof data.aice_tab_id === 'number' ? data.aice_tab_id : undefined;
-    if (p || targetTabId !== undefined) {
-      await chrome.storage.session.remove(['aice_preset', 'aice_tab_id']).catch(() => {});
+    const tabId = await activeTab();
+    if (livePreset || panelLoad !== null) return;
+    if (tabId === null) {
+      await load();
+      return;
     }
-    if (wantedPreset !== undefined) p = wantedPreset;
-    inFlightLoad = load(p, targetTabId).finally(() => { inFlightLoad = null; });
-    await inFlightLoad;
-    // A preset that arrived during the load must be applied to the fresh state.
-    if (wantedPreset !== undefined && getState().conversation !== null) {
-      const p2 = wantedPreset;
-      wantedPreset = undefined;
-      if (p2 === 'all')       onSelectAll();
-      else if (p2 === 'user') onSelectByRole('user');
-      else if (p2 === 'assistant') onSelectByRole('assistant');
-      else if (p2 === 'none') onSelectNone();
+    const key = presetKey(tabId);
+    const entry = await chrome.storage.session.get(key).catch((): Record<string, unknown> => ({}));
+    const preset = entry[key];
+    if (preset !== undefined) await chrome.storage.session.remove(key).catch(() => {});
+    if (!livePreset && panelLoad === null) {
+      await load(preset === 'all' || preset === 'user' || preset === 'assistant' ? preset : undefined, tabId);
     }
   })();
 
-  // E2: Batch export across all supported tabs
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    void chrome.windows.getCurrent().then((current) => {
+      if (current.id === windowId && batchRun === null && tabId !== loadedTabId) {
+        void chrome.tabs.get(tabId).then((tab) => {
+          if (tab.active && tab.url?.startsWith(chrome.runtime.getURL('')) !== true) void load(undefined, tabId);
+        }).catch(() => {});
+      }
+    }).catch(() => {});
+  });
+  chrome.tabs.onUpdated.addListener((tabId, change) => {
+    if (tabId === loadedTabId && change.url !== undefined && batchRun === null) {
+      void load(undefined, tabId);
+    }
+  });
   document.getElementById('batch-btn')?.addEventListener('click', () => {
     void runBatchExport(getState().format);
   });
-  // 2.1: cancel between tabs (an in-flight tab always completes)
   document.getElementById('batch-cancel-btn')?.addEventListener('click', () => {
-    batchCancelled = true;
-    setState({ status: 'Cancelling batch after the current tab…' });
+    batchRun?.abort();
+    setState({ status: 'Cancelling batch…' });
   });
 
   // Phase F: token analytics (lazy — pulls the tiktoken tables via core)
@@ -619,22 +647,28 @@ function boot(): void {
   void (async () => {
     const body = document.getElementById('history-body');
     if (body === null) return;
-    const { HistoryLibrary, createIndexedDbRepo } = await import('./history.ts');
-    const library = new HistoryLibrary(createIndexedDbRepo());
+    const { getHistoryLibrary } = await import('./history.ts');
+    const library = () => getHistoryLibrary(getState().settings.persistentHistory);
     initHistoryView(
       body,
-      () => library.list(),
+      () => library().list(),
       {
         onLoad: () => {
+          panelLoad?.abort();
+          loadedTabId = undefined;
           document.getElementById('history-view')?.classList.add('hidden');
         },
         onExportAgain: (entry) => {
+          panelLoad?.abort();
+          loadedTabId = undefined;
           setState({ conversation: entry.conversation, selection: entry.conversation.messages.map((_, i) => i) });
-          void runExport(getState().format);
+          const format = entry.formats.find((candidate): candidate is Format => Object.hasOwn(MIME, candidate));
+          void runExport(format ?? getState().format, entry);
         },
-        onDelete: (key) => library.remove(key),
+        onDelete: (key) => library().remove(key),
         onClearAll: async () => {
-          for (const e of await library.list()) await library.remove(e.key);
+          const current = library();
+          for (const e of await current.list()) await current.remove(e.key);
         },
       },
     );
@@ -666,16 +700,7 @@ function boot(): void {
   // never clobbers the user's in-progress selection (a selection of length 0 with
   // a loaded conversation is a deliberate "None" and must be preserved).
   window.addEventListener('focus', () => {
-    if (getState().conversation === null && inFlightLoad === null) void load(wantedPreset).then(() => {
-      if (wantedPreset !== undefined && getState().conversation !== null) {
-        const p = wantedPreset;
-        wantedPreset = undefined;
-        if (p === 'all')       onSelectAll();
-        else if (p === 'user') onSelectByRole('user');
-        else if (p === 'assistant') onSelectByRole('assistant');
-        else if (p === 'none') onSelectNone();
-      }
-    });
+    if (getState().conversation === null && panelLoad === null) void load();
   });
 
   // 2.4: panel keyboard shortcuts. Ignored while typing in any field.
@@ -706,7 +731,6 @@ function boot(): void {
   // only when the synced values actually change, not on every state tick
   // (progress events stream at high frequency during scroll-loading).
   let lastSynced = '';
-  let lastSelKey = '';
 
   subscribe(() => {
     const s = getState();
@@ -749,29 +773,20 @@ function boot(): void {
     document.getElementById('batch-cancel-btn')?.classList.toggle('hidden', s.busy !== 'batch');
 
     // Sync with active tab floating buttons (skip when nothing visible changed)
-    const syncKey = `${selected}/${total}/${s.format}`;
+    const syncKey = `${loadedTabId}/${selected}/${total}/${s.format}`;
     if (syncKey !== lastSynced) {
       lastSynced = syncKey;
-      void activeTab().then((tabId) => {
-        if (tabId !== null) {
-          chrome.tabs.sendMessage(tabId, {
-            type: 'syncSelection',
-            selectedCount: selected,
-            totalCount: total,
-            format: s.format,
-          }).catch(() => {});
-        }
-      });
+      if (loadedTabId !== undefined) {
+        void chrome.tabs.sendMessage(loadedTabId, {
+          type: 'syncSelection',
+          selectedCount: selected,
+          totalCount: total,
+          format: s.format,
+        }).catch(() => {});
+      }
     }
 
-    // Bugfix: the cached compaction is per (conversation, selection). A changed
-    // selection must invalidate it, or the next Compact/IRS export reuses a
-    // stale result computed over different messages.
-    const selKey = `${getState().conversation?.id ?? ''}:${s.selection.join(',')}`;
-    if (selKey !== lastSelKey) {
-      lastSelKey = selKey;
-      if (getState().lastIrsXml !== null) setState({ lastIrsXml: null });
-    }
+    if (s.lastIrsXml === null) hideXmlActions();
 
     // Sync toggle-all checkbox indeterminate state
     const toggleAll = document.getElementById('all') as HTMLInputElement | null;

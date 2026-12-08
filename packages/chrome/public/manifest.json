@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Distill",
-  "version": "2.2.0",
+  "version": "2.5.1",
   "description": "Export Claude, ChatGPT, Gemini and Copilot conversations and compact them into an XML system memory file. Local-first.",
   "minimum_chrome_version": "116",
   "permissions": ["sidePanel", "storage"],

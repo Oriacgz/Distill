@@ -68,7 +68,12 @@ export function extractAkus(c: Conversation): Extracted {
     const owner = flat.owners[seg];
     if (owner === undefined) continue;
     const body = flat.text.slice(start, end).trim();
-    const turn = Number(owner.msgId.replace(/\D/g, '')) || seg;
+    const turn = owner.turn;
+    const original = c.messages[turn - 1]?.parts[owner.part];
+    if (original?.kind === 'code' || original?.kind === 'artifact') {
+      codeSegs.push({ text: original.body, lang: original.kind === 'code' ? original.lang : '', owner, turn });
+      continue;
+    }
 
     if (owner.role === 'user' && /(?:error|fails?|broken|doesn'?t work|not working|exception)/i.test(body)) {
       errorTurns.push(turn);
@@ -91,7 +96,7 @@ export function extractAkus(c: Conversation): Extracted {
         const key = cfg[1]?.toLowerCase();
         // Values are keyed by normalized text: strip sentence punctuation so that
         // "database: postgres." and "database: postgres" collide into one value.
-        const normalized = `${cfg[1]?.trim()}: ${(cfg[2] ?? '').trim().replace(/[.?!]+$/, '')}`;
+        const normalized = `${cfg[1]?.trim()}: ${(cfg[2] ?? '').trim().replace(/^[\w-]+[.?!]$/, (value) => value.slice(0, -1))}`;
         akus.push({
           id: nextId(),
           kind: 'config',
@@ -137,13 +142,7 @@ export function extractAkus(c: Conversation): Extracted {
   return { akus, codeSegs, errorTurns };
 }
 
-export function extractAndRankAkus(
-  conv: Conversation,
-  windowSize?: number,
-  stride?: number,
-): readonly AtomicKnowledgeUnit[] {
-  void windowSize;
-  void stride;
+export function extractAndRankAkus(conv: Conversation): readonly AtomicKnowledgeUnit[] {
   const extracted = extractAkus(conv);
   const akus = [...extracted.akus];
 

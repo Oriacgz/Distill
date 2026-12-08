@@ -5,28 +5,12 @@
 // (6) restore normal behavior on release.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, expect, test, type BrowserContext } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import { launchWithExtension } from './launch-extension.ts';
 
 const FIXTURES = join(process.cwd(), 'packages', 'chrome', 'test', 'fixtures');
-const DIST = join(process.cwd(), 'dist');
 const CLAUDE_HTML = readFileSync(join(FIXTURES, 'chat.html'), 'utf8');
 const COPILOT_HTML = readFileSync(join(FIXTURES, 'copilot.html'), 'utf8');
-
-async function launchWithExtension(): Promise<{ context: BrowserContext }> {
-  const context = await chromium.launchPersistentContext('', {
-    headless: false,
-    channel: 'chromium',
-    args: [
-      `--disable-extensions-except=${DIST}`,
-      `--load-extension=${DIST}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-    ],
-  });
-  let [sw] = context.serviceWorkers();
-  if (sw === undefined) sw = await context.waitForEvent('serviceworker', { timeout: 15_000 });
-  return { context };
-}
 
 test('MOVE grip: hold-to-drag repositions the FAB, SELECT/EXPORT inert while held, normal on release', async () => {
   test.setTimeout(60_000);
@@ -69,9 +53,13 @@ test('MOVE grip: hold-to-drag repositions the FAB, SELECT/EXPORT inert while hel
   await selectBtn.click();
   const sw = context.serviceWorkers()[0];
   if (sw === undefined) throw new Error('service worker missing');
+  const key = await sw.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'https://claude.ai/chat/fab-move-e2e' });
+    return 'aice_preset:' + tab?.id;
+  });
   await expect
     .poll(
-      async () => sw.evaluate(async () => (await chrome.storage.session.get('aice_preset')).aice_preset),
+      async () => sw.evaluate(async (key) => (await chrome.storage.session.get(key))[key], key),
       { timeout: 5_000 },
     )
     .toBe('all'); // the relay write is async — poll for it
@@ -86,7 +74,7 @@ test('MOVE grip: hold-to-drag repositions the FAB, SELECT/EXPORT inert while hel
 
   // 2) Hold the grip and drag: SELECT/EXPORT must be inert for the whole drag.
   //    A storage sentinel proves no preset relay fires from clicks during the drag.
-  await sw.evaluate(async () => await chrome.storage.session.set({ aice_preset: 'sentinel' }));
+  await sw.evaluate(async (key) => await chrome.storage.session.set({ [key]: 'sentinel' }), key);
   const grip = await moveBtn.boundingBox();
   if (grip === null) throw new Error('move grip not visible');
   await claude.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
@@ -114,7 +102,7 @@ test('MOVE grip: hold-to-drag repositions the FAB, SELECT/EXPORT inert while hel
 
   // No preset escaped during the drag: the sentinel survived untouched — the
   // SELECT/EXPORT handlers were gated the whole time the grip was held.
-  const stillSentinel = await sw.evaluate(async () => (await chrome.storage.session.get('aice_preset')).aice_preset);
+  const stillSentinel = await sw.evaluate(async (key) => (await chrome.storage.session.get(key))[key], key);
   expect(stillSentinel).toBe('sentinel');
 
   // 3) Released: move classes clear, and a post-drop SELECT click flips the

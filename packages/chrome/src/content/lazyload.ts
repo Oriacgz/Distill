@@ -13,7 +13,7 @@ export async function loadAll(
   onProgress: (done: number, total: number) => void,
   cancel: LazyCancel,
   turnSelector = '[data-test-render-id]',
-): Promise<void> {
+): Promise<'end' | 'limited'> {
   // Scroll to top first so virtualized messages above the viewport get rendered.
   scroller.scrollTop = 0;
   await nextFrame();
@@ -32,7 +32,7 @@ export async function loadAll(
     // If no turns found after waiting, exit early instead of looping forever
     if (turns.length === 0) {
       idle++;
-      if (idle > MAX_IDLE_STEPS) return;
+      if (idle > MAX_IDLE_STEPS) return 'limited';
       await nextFrame();
       continue;
     }
@@ -42,21 +42,25 @@ export async function loadAll(
     if (loaded === turns.length && atBottom) {
       // All currently-rendered turns are loaded AND we're at the bottom — done.
       idle++;
-      if (idle > MAX_IDLE_STEPS) return;
+      if (idle > MAX_IDLE_STEPS) return 'end';
     } else {
       scroller.scrollTop = Math.min(scroller.scrollTop + scroller.clientHeight, scroller.scrollHeight);
       // If scrollTop did not advance (non-scrollable container or at maximum scroll)
       if (scroller.scrollTop === prevScrollTop) {
         idle++;
-        if (idle > MAX_IDLE_STEPS) return;
+        if (idle > MAX_IDLE_STEPS) return 'limited';
       } else {
         idle = 0;
       }
     }
     await nextFrame();
   }
+  return 'limited';
 }
 
-function nextFrame(): Promise<void> {
-  return new Promise((r) => requestAnimationFrame(() => r()));
+export function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 100);
+    const frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+  });
 }

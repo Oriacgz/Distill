@@ -24,17 +24,6 @@ function countWords(c: Conversation): number {
   return words;
 }
 
-function xmlToInstructions(xml: string): string[] {
-  const lines: string[] = [];
-  const rules = [...xml.matchAll(/<rule id="[^"]*">([\s\S]*?)<\/rule>/g)].map((m) => m[1] ?? '');
-  const decisions = [...xml.matchAll(/<decision[^>]*>([\s\S]*?)<\/decision>/g)].map((m) => m[1] ?? '');
-  const properties = [...xml.matchAll(/<property name="([^"]*)">([\s\S]*?)<\/property>/g)];
-  for (const r of rules.slice(0, 8)) lines.push(`- Follow: ${r}`);
-  for (const [name, val] of properties.slice(0, 8)) lines.push(`- ${name}: ${val}`);
-  for (const d of decisions.slice(0, 5)) lines.push(`- Prior decision: ${d}`);
-  return lines;
-}
-
 function outline(c: Conversation): string[] {
   const lines: string[] = [];
   for (const m of c.messages) {
@@ -70,5 +59,8 @@ export function exportProjectInstructions(c: Conversation): string {
 function distillViaEngine(c: Conversation): string[] {
   const run = runEngine(c, { budgetTokens: INSTRUCTION_BUDGET });
   if (run.type === 'conflict') return outline(c);
-  return xmlToInstructions(run.xml);
+  return [
+    ...[...run.graph.constraints.values()].slice(0, 8).map((rule) => '- Follow: ' + rule),
+    ...run.graph.decisions.slice(0, 5).map((decision) => '- Prior decision: ' + decision.statement),
+  ];
 }

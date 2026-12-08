@@ -3,12 +3,12 @@
 // gemini.google.com -> Gemini, copilot.microsoft.com -> Copilot.
 import { isEmptyConversation, parseConversation, parseProjectFiles } from './dom.ts';
 import { detectSource } from './detect.ts';
-import { loadAll, type LazyCancel } from './lazyload.ts';
-import { parseChatgpt, isChatgptConversationEmpty, findChatgptScroller, gptSelectors } from './chatgpt.ts';
+import { loadAll, nextFrame, type LazyCancel } from './lazyload.ts';
+import { parseChatgpt, isChatgptConversationEmpty, findChatgptScroller, chatgptTurnSelector, findChatgptTurns } from './chatgpt.ts';
 import { parseGemini, isGeminiConversationEmpty, findGeminiScroller, geminiSelectors } from './gemini.ts';
 import { parseCopilot, isCopilotConversationEmpty, findCopilotScroller, copilotSelectors } from './copilot.ts';
 import { chatSelectors } from './selectors.ts';
-import type { ContentRequest, ContentResponse } from '../protocol.ts';
+import type { ContentRequest, ContentResponse, CaptureStatus } from '../protocol.ts';
 import { initFab } from './fab.ts';
 
 const isChatgptHost = (): boolean =>
@@ -32,7 +32,8 @@ if (typeof document !== 'undefined') {
   }
 }
 
-const cancel: LazyCancel = { cancelled: false };
+const captures = new Map<string, LazyCancel>();
+type ReadRequest = Exclude<ContentRequest, { type: 'cancelCapture' }>;
 
 function findScroller(doc: Document): HTMLElement {
   return doc.querySelector('main [class*="scroll"], main') instanceof HTMLElement
@@ -43,7 +44,8 @@ function findScroller(doc: Document): HTMLElement {
 /** Stable identity for a virtualized turn: ChatGPT's data-message-id, falling
  * back to a content signature when the attribute is absent. */
 function turnKey(el: Element): string {
-  const id = el.getAttribute('data-message-id');
+  const id = el.getAttribute('data-message-id') || el.getAttribute('data-content-search-unit-key') ||
+    el.getAttribute('data-turn-id');
   if (id !== null && id !== '') return id;
   return `sig:${(el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)}`;
 }
@@ -54,12 +56,12 @@ function turnKey(el: Element): string {
  * rather than the first — an early empty capture would otherwise win forever
  * and produce blank rows in the export. Returns a detached container holding
  * every distinct turn in first-seen (top-to-bottom) order. */
-async function harvestChatgptTurns(scroller: HTMLElement, turnSelector: string): Promise<ParentNode> {
+async function harvestChatgptTurns(scroller: HTMLElement, cancel: LazyCancel): Promise<{ root: ParentNode; limited: boolean }> {
   const captured = new Map<string, { el: Element; weight: number }>();
-  const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+  let limited = false;
   const weightOf = (el: Element): number => (el.textContent ?? '').trim().length;
   const captureMounted = (): void => {
-    for (const el of document.querySelectorAll(turnSelector)) {
+    for (const el of findChatgptTurns(document)) {
       const key = turnKey(el);
       const w = weightOf(el);
       const prev = captured.get(key);
@@ -73,22 +75,23 @@ async function harvestChatgptTurns(scroller: HTMLElement, turnSelector: string):
   // with richer ones, so a second pass after shells hydrate upgrades them.
   const sweepPass = async (settleMs: number): Promise<void> => {
     scroller.scrollTop = 0;
-    await frame();
-    await frame();
+    await nextFrame();
+    await nextFrame();
     if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
     captureMounted();
     const maxSteps = 80;
     let idle = 0;
-    for (let step = 0; step < maxSteps && idle < 3; step++) {
+    for (let step = 0; step < maxSteps && idle < 3 && !cancel.cancelled; step++) {
       const prev = scroller.scrollTop;
       scroller.scrollTop = Math.min(prev + scroller.clientHeight * 0.8, scroller.scrollHeight);
-      await frame();
-      await frame();
+      await nextFrame();
+      await nextFrame();
       if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
       captureMounted();
       if (scroller.scrollTop === prev) idle++;
       else idle = 0;
     }
+    limited = idle < 3;
   };
 
   // Pass 1: fast capture of the layout (shells included — they carry ids).
@@ -97,7 +100,7 @@ async function harvestChatgptTurns(scroller: HTMLElement, turnSelector: string):
   // timers are throttled to ≥1s by Chrome while the user reads the panel.
   // Keep re-sweeping until every captured turn carries content (or give up
   // after a few tries); 1100ms settle covers the background-throttle quantum.
-  for (let repair = 0; repair < 3; repair++) {
+  for (let repair = 0; repair < 3 && !cancel.cancelled; repair++) {
     const hasEmpty = [...captured.values()].some((v) => v.weight === 0);
     if (!hasEmpty) break;
     await sweepPass(1_100);
@@ -105,27 +108,27 @@ async function harvestChatgptTurns(scroller: HTMLElement, turnSelector: string):
 
   const container = document.createElement('div');
   for (const { el } of captured.values()) container.appendChild(el);
-  return container;
+  return { root: container, limited: limited || [...captured.values()].some((v) => v.weight === 0) };
 }
 
-async function handleChatgpt(req: ContentRequest): Promise<ContentResponse> {
+async function handleChatgpt(req: ReadRequest, cancel: LazyCancel): Promise<ContentResponse> {
   if (req.type === 'detect') return { type: 'detect', source: 'chatgpt' };
+  let capture: CaptureStatus = 'visible';
   if (req.lazy) {
     const scroller = findChatgptScroller(document);
-    const turnSelector = document.querySelector(gptSelectors.turn)
-      ? gptSelectors.turn
-      : gptSelectors.turnFallback;
-    await loadAll(document, scroller, (done, total) => {
+    const sweep = await loadAll(document, scroller, (done, total) => {
       if (isContextValid()) {
-        chrome.runtime.sendMessage({ type: 'progress', progress: { done, total } }).catch(() => {});
+        chrome.runtime.sendMessage({ type: 'progress', requestId: req.requestId, progress: { done, total } }).catch(() => {});
       }
-    }, cancel, turnSelector);
+    }, cancel, chatgptTurnSelector);
     // ChatGPT virtualizes its list: turns outside the viewport are unmounted,
     // so no single scroll position has the whole conversation in the DOM.
     // Harvest a clone of every turn while stepping the scroller from top to
     // bottom, then parse the assembled snapshot.
-    const harvested = await harvestChatgptTurns(scroller, turnSelector);
-    const conversation = parseChatgpt(harvested, 'current', document.title, { url: location.href });
+    if (cancel.cancelled) return { type: 'error', message: 'Capture cancelled.' };
+    const harvested = await harvestChatgptTurns(scroller, cancel);
+    capture = harvested.limited || sweep === 'limited' ? 'limited' : 'unverified';
+    const conversation = parseChatgpt(harvested.root, 'current', document.title, { url: location.href });
     if (isChatgptConversationEmpty(conversation)) {
       return {
         type: 'error',
@@ -133,7 +136,7 @@ async function handleChatgpt(req: ContentRequest): Promise<ContentResponse> {
         message: 'ChatGPT\'s UI may have changed — this page version is not recognized. Please update the extension.',
       };
     }
-    return { type: 'getConversation', conversation };
+    return { type: 'getConversation', conversation, capture };
   }
   // Non-lazy: parse whatever is currently mounted (single-viewport chats fit).
   const conversation = parseChatgpt(document, 'current', document.title, { url: location.href });
@@ -144,18 +147,21 @@ async function handleChatgpt(req: ContentRequest): Promise<ContentResponse> {
       message: 'ChatGPT\'s UI may have changed — this page version is not recognized. Please update the extension.',
     };
   }
-  return { type: 'getConversation', conversation };
+  return { type: 'getConversation', conversation, capture };
 }
 
-async function handleGemini(req: ContentRequest): Promise<ContentResponse> {
+async function handleGemini(req: ReadRequest, cancel: LazyCancel): Promise<ContentResponse> {
   if (req.type === 'detect') return { type: 'detect', source: 'gemini' };
+  let capture: CaptureStatus = 'visible';
   if (req.lazy) {
     const scroller = findGeminiScroller(document);
-    await loadAll(document, scroller, (done, total) => {
+    const sweep = await loadAll(document, scroller, (done, total) => {
       if (isContextValid()) {
-        chrome.runtime.sendMessage({ type: 'progress', progress: { done, total } }).catch(() => {});
+        chrome.runtime.sendMessage({ type: 'progress', requestId: req.requestId, progress: { done, total } }).catch(() => {});
       }
     }, cancel, geminiSelectors.turn);
+    capture = sweep === 'limited' ? 'limited' : 'unverified';
+    if (cancel.cancelled) return { type: 'error', message: 'Capture cancelled.' };
   }
   const conversation = parseGemini(document, 'current', document.title, { url: location.href });
   if (isGeminiConversationEmpty(conversation)) {
@@ -165,18 +171,21 @@ async function handleGemini(req: ContentRequest): Promise<ContentResponse> {
       message: 'Gemini\'s UI may have changed — this page version is not recognized. Please update the extension.',
     };
   }
-  return { type: 'getConversation', conversation };
+  return { type: 'getConversation', conversation, capture };
 }
 
-async function handleCopilot(req: ContentRequest): Promise<ContentResponse> {
+async function handleCopilot(req: ReadRequest, cancel: LazyCancel): Promise<ContentResponse> {
   if (req.type === 'detect') return { type: 'detect', source: 'copilot' };
+  let capture: CaptureStatus = 'visible';
   if (req.lazy) {
     const scroller = findCopilotScroller(document);
-    await loadAll(document, scroller, (done, total) => {
+    const sweep = await loadAll(document, scroller, (done, total) => {
       if (isContextValid()) {
-        chrome.runtime.sendMessage({ type: 'progress', progress: { done, total } }).catch(() => {});
+        chrome.runtime.sendMessage({ type: 'progress', requestId: req.requestId, progress: { done, total } }).catch(() => {});
       }
     }, cancel, copilotSelectors.turn);
+    capture = sweep === 'limited' ? 'limited' : 'unverified';
+    if (cancel.cancelled) return { type: 'error', message: 'Capture cancelled.' };
   }
   const conversation = parseCopilot(document, 'current', document.title, { url: location.href });
   if (isCopilotConversationEmpty(conversation)) {
@@ -186,24 +195,27 @@ async function handleCopilot(req: ContentRequest): Promise<ContentResponse> {
       message: 'Copilot\'s UI may have changed — this page version is not recognized. Please update the extension.',
     };
   }
-  return { type: 'getConversation', conversation };
+  return { type: 'getConversation', conversation, capture };
 }
 
-async function handle(req: ContentRequest): Promise<ContentResponse> {
-  if (isChatgptHost()) return handleChatgpt(req);
-  if (isGeminiHost()) return handleGemini(req);
-  if (isCopilotHost()) return handleCopilot(req);
+async function handle(req: ReadRequest, cancel: LazyCancel): Promise<ContentResponse> {
+  if (isChatgptHost()) return handleChatgpt(req, cancel);
+  if (isGeminiHost()) return handleGemini(req, cancel);
+  if (isCopilotHost()) return handleCopilot(req, cancel);
   if (req.type === 'detect') {
     return { type: 'detect', source: detectSource(new URL(location.href), document) };
   }
   const source = detectSource(new URL(location.href), document);
+  let capture: CaptureStatus = req.lazy ? 'unverified' : 'visible';
   if (req.lazy && source !== 'shared') {
     const scroller = findScroller(document);
-    await loadAll(document, scroller, (done, total) => {
+    const sweep = await loadAll(document, scroller, (done, total) => {
       if (isContextValid()) {
-        chrome.runtime.sendMessage({ type: 'progress', progress: { done, total } }).catch(() => {});
+        chrome.runtime.sendMessage({ type: 'progress', requestId: req.requestId, progress: { done, total } }).catch(() => {});
       }
     }, cancel, chatSelectors.assistantTurn);
+    capture = sweep === 'limited' ? 'limited' : 'unverified';
+    if (cancel.cancelled) return { type: 'error', message: 'Capture cancelled.' };
     // Scroll back to top and wait until messages are visible in the DOM.
     // Claude virtualizes messages; the full list is available at scroll-top.
     scroller.scrollTop = 0;
@@ -239,15 +251,28 @@ async function handle(req: ContentRequest): Promise<ContentResponse> {
     const files = parseProjectFiles(document);
     return {
       type: 'getConversation',
+      capture,
       conversation: { id: 'project', title: document.title, source: 'project', messages: [], files },
     };
   }
-  return { type: 'getConversation', conversation };
+  return { type: 'getConversation', conversation, capture };
 }
 
 chrome.runtime.onMessage.addListener((req: ContentRequest, _sender, send: (r: ContentResponse) => void) => {
   if (!isContextValid()) return false;
-  void handle(req).then(send).catch((e: unknown) => send({ type: 'error', message: String(e) }));
+  if (req.type === 'cancelCapture') {
+    const job = captures.get(req.requestId);
+    if (job !== undefined) job.cancelled = true;
+    return false;
+  }
+  if (req.type !== 'detect' && req.type !== 'getConversation') return false;
+  const job = { cancelled: false };
+  const url = location.href;
+  if (req.type === 'getConversation') captures.set(req.requestId, job);
+  void handle(req, job).then((result) => {
+    send(job.cancelled || location.href !== url ? { type: 'error', message: 'Capture cancelled or chat changed.' } : result);
+  }).catch((e: unknown) => send({ type: 'error', message: String(e) }))
+    .finally(() => { if (req.type === 'getConversation') captures.delete(req.requestId); });
   return true;
 });
 

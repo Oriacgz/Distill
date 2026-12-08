@@ -1,13 +1,13 @@
 // Production packaging: zips dist/ into a store-ready artifact with a size report.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-import { deflateSync } from 'node:zlib';
+import { deflateRawSync } from 'node:zlib';
 import { join } from 'node:path';
 
 const distDir = 'dist';
 
 // Version-aware artifact name from the shipped manifest.
-const manifest = JSON.parse(await readFile(join('packages', 'chrome', 'public', 'manifest.json'), 'utf8'));
+const manifest = JSON.parse(await readFile(join(distDir, 'manifest.json'), 'utf8'));
 const version = /** @type {string} */ (manifest.version);
 
 const entries = await readdir(distDir, { withFileTypes: true });
@@ -30,7 +30,7 @@ const centrals = [];
 let offset = 0;
 for (const name of files) {
   const data = await readFile(join(distDir, name));
-  const comp = deflateSync(data, { level: 9 });
+  const comp = deflateRawSync(data, { level: 9 });
   const nameB = Buffer.from(name);
   const crc = crc32(data);
   const local = Buffer.alloc(30);
@@ -70,14 +70,17 @@ end.writeUInt16LE(files.length, 10);
 end.writeUInt32LE(centralSize, 12);
 end.writeUInt32LE(offset, 16);
 
-await mkdir('release', { recursive: true });
-const zipPath = join('release', `distill-${version}.zip`);
+const releaseDir = join('release', `v${version}`);
+await mkdir(releaseDir, { recursive: true });
+const zipName = `distill-${version}.zip`;
+const zipPath = join(releaseDir, zipName);
 const zip = Buffer.concat([...locals, ...centrals, end]);
 await writeFile(zipPath, zip);
 
-const sha = createHash('sha256').update(zip).digest('hex').slice(0, 16);
+const sha = createHash('sha256').update(zip).digest('hex');
+await writeFile(join(releaseDir, `${zipName}.sha256`), `${sha}  ${zipName}\n`);
 console.log(`packaged ${files.length} files -> ${zipPath}`);
-console.log(`zip size ${zip.length} B, sha256:${sha}…`);
+console.log(`zip size ${zip.length} B, sha256:${sha}`);
 let totalRaw = 0;
 for (const f of files) {
   const s = await stat(join(distDir, f));

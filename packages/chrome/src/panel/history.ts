@@ -3,9 +3,13 @@
 // (key computation, search, eviction) is separated from the storage adapter so
 // tests run against an in-memory repo with zero IDB shims.
 import type { Conversation } from '@aice/core';
+import type { PdfPayloadOptions } from '@aice/core/export/pdf-payload';
 
 export interface HistoryEntry {
   readonly key: string;
+  readonly conversationKey?: string;
+  readonly options?: PdfPayloadOptions;
+  readonly tokenBudget?: number;
   readonly conversation: Conversation;
   readonly exportedAt: string;
   readonly formats: string[];
@@ -16,9 +20,17 @@ export const HISTORY_MAX_ENTRIES = 200;
 const HISTORY_DB = 'aice-history';
 const HISTORY_STORE = 'conversations';
 
-/** Stable identity: same source+id (or title) always maps to the same entry. */
-export function historyKey(c: Pick<Conversation, 'id' | 'title' | 'source'>): string {
-  return `${c.source}:${c.id !== '' && c.id !== 'current' && c.id !== 'project' ? c.id : c.title}`;
+/** Group snapshots by stable provider identity when one is available. */
+export function historyKey(c: Pick<Conversation, 'id' | 'source' | 'url'>): string | undefined {
+  if (c.id !== '' && c.id !== 'current' && c.id !== 'project') return c.source + ':' + c.id;
+  if (c.url === undefined) return undefined;
+  try {
+    const url = new URL(c.url);
+    if (!/^https?:$/.test(url.protocol) || url.pathname === '/') return undefined;
+    return c.source + ':' + url.origin + url.pathname.replace(/\/$/, '');
+  } catch {
+    return undefined;
+  }
 }
 
 /** Case-insensitive substring search over title + the first 2000 chars of message text. */
@@ -50,10 +62,10 @@ export function applyEviction(entries: HistoryEntry[], max = HISTORY_MAX_ENTRIES
   return { entries: sorted.filter((e) => !evictedKeys.has(e.key)), evicted };
 }
 
-/** Read-side contract; both the in-memory and IDB adapters implement this. */
+/** Save and eviction commit together. */
 export interface HistoryRepo {
   all(): Promise<HistoryEntry[]>;
-  put(entry: HistoryEntry): Promise<void>;
+  save(entry: HistoryEntry): Promise<void>;
   delete(key: string): Promise<void>;
 }
 
@@ -63,9 +75,8 @@ export function createMemoryRepo(seed: HistoryEntry[] = []): HistoryRepo {
     async all(): Promise<HistoryEntry[]> {
       return [...entries];
     },
-    async put(entry: HistoryEntry): Promise<void> {
-      entries = entries.filter((e) => e.key !== entry.key);
-      entries.push(entry);
+    async save(entry: HistoryEntry): Promise<void> {
+      entries = applyEviction([...entries, entry]).entries;
     },
     async delete(key: string): Promise<void> {
       entries = entries.filter((e) => e.key !== key);
@@ -80,47 +91,61 @@ export function createIndexedDbRepo(dbFactory: IDBFactory = indexedDB): HistoryR
   function open(): Promise<IDBDatabase> {
     if (dbPromise === null) {
       dbPromise = new Promise((resolve, reject) => {
-        const req = dbFactory.open(HISTORY_DB, 1);
+        const req = dbFactory.open(HISTORY_DB, 2);
         req.onupgradeneeded = () => {
           const db = req.result;
-          if (!db.objectStoreNames.contains(HISTORY_STORE)) {
-            db.createObjectStore(HISTORY_STORE, { keyPath: 'key' });
-          }
+          const store = db.objectStoreNames.contains(HISTORY_STORE)
+            ? req.transaction?.objectStore(HISTORY_STORE)
+            : db.createObjectStore(HISTORY_STORE, { keyPath: 'key' });
+          store?.createIndex('exportedAt', 'exportedAt');
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed.'));
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => { db.close(); dbPromise = null; };
+          resolve(db);
+        };
+        req.onerror = () => { dbPromise = null; reject(req.error ?? new Error('IndexedDB open failed.')); };
       });
     }
     return dbPromise;
   }
 
-  function tx<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-    return open().then(
-      (db) =>
-        new Promise<T>((resolve, reject) => {
-          const t = db.transaction(HISTORY_STORE, mode);
-          const req = run(t.objectStore(HISTORY_STORE));
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error ?? new Error('IndexedDB request failed.'));
-        }),
-    );
+  async function transaction<T>(
+    mode: IDBTransactionMode,
+    run: (store: IDBObjectStore, result: (value: T) => void) => void,
+  ): Promise<T> {
+    const db = await open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(HISTORY_STORE, mode);
+      let value: T;
+      tx.oncomplete = () => resolve(value);
+      tx.onabort = () => reject(tx.error ?? new Error('History transaction aborted.'));
+      run(tx.objectStore(HISTORY_STORE), (result) => { value = result; });
+    });
   }
 
   return {
-    async all(): Promise<HistoryEntry[]> {
-      const rows = await tx<HistoryEntry[]>('readonly', (s) => s.getAll() as IDBRequest<HistoryEntry[]>);
-      return rows ?? [];
-    },
-    async put(entry: HistoryEntry): Promise<void> {
-      await tx('readwrite', (s) => s.put(entry));
-    },
-    async delete(key: string): Promise<void> {
-      await tx('readwrite', (s) => s.delete(key));
-    },
+    all: () => transaction<HistoryEntry[]>('readonly', (store, finish) => {
+      const req = store.getAll() as IDBRequest<HistoryEntry[]>;
+      req.onsuccess = () => finish(req.result);
+    }),
+    save: (entry) => transaction<void>('readwrite', (store, finish) => {
+      const keys = store.index('exportedAt').getAllKeys();
+      keys.onsuccess = () => {
+        const old = keys.result.slice(0, Math.max(0, keys.result.length - HISTORY_MAX_ENTRIES + 1));
+        for (const key of old) store.delete(key);
+        store.add(entry);
+        finish();
+      };
+    }),
+    delete: (key) => transaction<void>('readwrite', (store, finish) => {
+      store.delete(key);
+      finish();
+    }),
   };
 }
 
-/** Facade the panel talks to; owns read-modify-write for upsert+evict. */
+/** Stores each export as a separate snapshot. */
 export class HistoryLibrary {
   constructor(private readonly repo: HistoryRepo) {}
 
@@ -129,24 +154,35 @@ export class HistoryLibrary {
     return entries.sort((a, b) => b.exportedAt.localeCompare(a.exportedAt));
   }
 
-  async save(conversation: Conversation, formats: string[], xml?: string): Promise<void> {
-    const all = await this.repo.all();
-    const key = historyKey(conversation);
-    const previous = all.find((e) => e.key === key);
-    const mergedXml = xml ?? previous?.xml;
-    const entry: HistoryEntry = {
-      key,
-      conversation,
+  async save(
+    conversation: Conversation,
+    formats: string[],
+    xml?: string,
+    options?: PdfPayloadOptions,
+    tokenBudget?: number,
+  ): Promise<void> {
+    const conversationKey = historyKey(conversation);
+    await this.repo.save({
+      key: crypto.randomUUID(),
+      conversation: structuredClone(conversation),
       exportedAt: new Date().toISOString(),
-      formats: [...new Set([...(previous?.formats ?? []), ...formats])],
-      ...(mergedXml !== undefined ? { xml: mergedXml } : {}),
-    };
-    const { evicted } = applyEviction([...all.filter((e) => e.key !== key), entry]);
-    for (const e of evicted) await this.repo.delete(e.key);
-    await this.repo.put(entry);
+      formats: [...new Set(formats)],
+      ...(conversationKey !== undefined ? { conversationKey } : {}),
+      ...(xml !== undefined ? { xml } : {}),
+      ...(options !== undefined ? { options: { ...options } } : {}),
+      ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+    });
   }
 
   async remove(key: string): Promise<void> {
     await this.repo.delete(key);
   }
+}
+
+let persistentLibrary: HistoryLibrary | undefined;
+let sessionLibrary: HistoryLibrary | undefined;
+
+export function getHistoryLibrary(persistent: boolean): HistoryLibrary {
+  if (persistent) return persistentLibrary ??= new HistoryLibrary(createIndexedDbRepo());
+  return sessionLibrary ??= new HistoryLibrary(createMemoryRepo());
 }

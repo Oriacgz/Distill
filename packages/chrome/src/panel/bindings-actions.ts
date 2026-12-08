@@ -1,7 +1,7 @@
 // Phase 4: action-header bindings extracted from panel.ts — a pure move with
 // no behavior change. Binds the AI ▾ dropdown, error banner, and header
 // controls; panel.ts keeps the export pipeline itself.
-import { getState, onSelectAll, onSelectNone, setState } from './store.ts';
+import { getState, onSelectAll, onSelectNone, selectedConversation, setState } from './store.ts';
 import { compact, downloadXml } from './compact.ts';
 import { copyToClipboard } from './download.ts';
 import { clearTrim } from './trim.ts';
@@ -77,7 +77,7 @@ export function bindActionHeader(deps: {
       .then((xml) => {
         setState({ lastIrsXml: xml });
         revealXmlActions();
-        const conv = getState().conversation;
+        const conv = selectedConversation();
         if (conv !== null) recordExport(conv);
       })
       .then(() => {})

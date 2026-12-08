@@ -13,6 +13,8 @@ export interface Settings {
   includeSearchSources: boolean;
   includeArtifacts: boolean;
   includeImages: boolean;
+  offlineHtml: boolean;
+  persistentHistory: boolean;
   theme: 'light' | 'dark' | 'system';
   marginsMm: number;
   toc: boolean;
@@ -51,6 +53,8 @@ export const defaultSettings: Settings = {
   includeSearchSources: true,
   includeArtifacts: true,
   includeImages: true,
+  offlineHtml: false,
+  persistentHistory: true,
   theme: 'system',
   marginsMm: 18,
   toc: true,
@@ -77,7 +81,7 @@ const numKeys = ['marginsMm', 'windowW', 'strideS', 'tokenBudget'] as const;
 const boolKeys = [
   'includeThinking', 'includeToolUse', 'includeSearchSources', 'includeArtifacts', 'includeImages',
   'toc', 'pdfOptIn', 'verificationPanel', 'includeTitle', 'includeConversationLink', 'includeTimestamps',
-  'autoClose', 'copyClipboard',
+  'autoClose', 'copyClipboard', 'offlineHtml', 'persistentHistory',
 ] as const;
 const strKeys = ['pdfEndpoint', 'pdfServerJwk', 'filenameTemplate', 'customPart'] as const;
 const themeKeys = ['theme'] as const;
@@ -202,6 +206,12 @@ const listeners = new Set<Listener>();
 export const getState = (): PanelState => state;
 
 export function setState(patch: Partial<PanelState>): void {
+  if (('conversation' in patch && patch.conversation !== state.conversation) ||
+    (patch.selection !== undefined && patch.selection.join(',') !== state.selection.join(',')) ||
+    (patch.settings !== undefined && (['tokenBudget', 'includeThinking', 'includeToolUse', 'includeArtifacts'] as const)
+      .some((key) => patch.settings?.[key] !== state.settings[key]))) {
+    patch = { ...patch, lastIrsXml: null, lastTrimmed: [] };
+  }
   let changed = false;
   for (const k of Object.keys(patch) as (keyof PanelState)[]) {
     if (state[k] !== patch[k]) changed = true;

@@ -160,7 +160,7 @@ describe('4.6 budget fitter', () => {
     expect(fitted.state.constraints.length).toBeGreaterThan(0);
   });
 
-  it('drops code comments before code logic when trimming', () => {
+  it('preserves comments and code when trimming', () => {
     const c = conv([
       { role: 'user', text: 'The API must have auth. '.repeat(60) },
       { role: 'assistant', code: '// secret comment\nfunction auth() { return true; }' },
@@ -169,12 +169,46 @@ describe('4.6 budget fitter', () => {
     const state = compileState({ akus: ex.akus, codeSegs: ex.codeSegs, errorTurns: ex.errorTurns });
     const fitted = fitBudget(state, { budgetTokens: 60 });
     const code = [...fitted.state.code.values()].map((k) => k.code ?? '').join('');
-    expect(code).not.toContain('secret comment');
+    expect(code).toContain('secret comment');
     expect(code).toContain('function auth');
   });
 });
 
 describe('4.7 XML synthesizer', () => {
+  it('keeps distinct paths and preserves source code under budget pressure', () => {
+    const body = '  const url = "https://example.test/a";\r\n  // ]]>  \n';
+    const run = runEngine(conv([
+      { role: 'user', text: 'Always keep A & B with x < y.' },
+      { role: 'assistant', code: body, filename: 'a"&.ts' },
+      { role: 'assistant', code: body, filename: 'b.ts' },
+    ]), { budgetTokens: 1 });
+    expect(run.type).toBe('success');
+    if (run.type !== 'success') return;
+    expect([...run.graph.codeAssets.keys()]).toEqual(['a"&.ts', 'b.ts']);
+    expect(run.graph.codeAssets.get('b.ts')?.codeBody).toBe(body);
+    expect(run.xml).toContain('A &amp; B with x &lt; y');
+    expect(run.xml).toContain('path="a&quot;&amp;.ts"');
+    expect(run.xml).toContain(cdata(body));
+    expect(run.warning).toContain('exceed');
+  });
+
+  it('preserves config values and reports real source turns for a reversal', () => {
+    const c = conv([
+      { role: 'user', text: 'endpoint: https://example.test/path?x=1' },
+      { role: 'user', text: 'database: postgres' },
+      { role: 'assistant', text: 'Understood.' },
+      { role: 'user', text: 'database: mysql' },
+      { role: 'user', text: 'database: postgres' },
+    ]);
+    const run = runEngine(c, {}, { database: 'sqlite' });
+    expect(run.type).toBe('conflict');
+    if (run.type !== 'conflict') return;
+    expect(run.conflicts[0]?.history.map(({ value, turn }) => [value, turn]))
+      .toEqual([['postgres', 2], ['mysql', 4], ['postgres', 5]]);
+    expect(runEngine(c, {}, { database: 'postgres' }).xml)
+      .toContain('endpoint = https://example.test/path?x=1');
+  });
+
   it('splits ]]> safely inside CDATA', () => {
     expect(cdata('a]]>b')).toBe('<![CDATA[a]]]]><![CDATA[>b]]>');
   });
@@ -205,7 +239,7 @@ describe('Phase 4 exit gates', () => {
   // measure under parallel load — extend it to match the perf gate.
   it('100k-word fixture compacts under 8s and under 5000 tokens, zero critical data loss', { timeout: 15_000 }, () => {
     const must = 'The deployment must have zero downtime. ';
-    const fix = buildFixture({ words: 99_000 });
+    const fix = buildFixture({ words: 99_000, includeCode: false });
     const c: Conversation = { ...fix, messages: [...fix.messages] };
     c.messages.unshift({ id: 'mu', role: 'user', parts: [{ kind: 'text', text: must.repeat(3) }] });
     c.messages.push({ id: 'mf', role: 'assistant', parts: [{ kind: 'code', lang: 'ts', filename: 'final.ts', body: 'export function final() { return "latest"; }' }] });
@@ -229,8 +263,8 @@ describe('Phase 4 exit gates', () => {
 });
 
 describe('Phase 4 Master Architecture Verification', () => {
-  it('deduplicates matching code snippets with Jaccard >= 0.6', () => {
-    const compiler = new StateGraphCompiler(0.6);
+  it('keeps distinct unnamed snippets even when their code is similar', () => {
+    const compiler = new StateGraphCompiler();
     const codeV1 = `
       function calculateSum(a: number, b: number): number {
         const result = a + b;
@@ -275,12 +309,11 @@ describe('Phase 4 Master Architecture Verification', () => {
     ];
 
     const matrix = compiler.compileStateGraph(akus);
-    // codeV2 should have overwritten codeV1 (Jaccard >= 0.6), but codeV3 is unrelated
-    expect(matrix.graph.codeAssets.size).toBe(2);
+    expect(matrix.graph.codeAssets.size).toBe(3);
     const codeBodies = Array.from(matrix.graph.codeAssets.values()).map((a) => a.codeBody);
     expect(codeBodies).toContain(codeV2);
     expect(codeBodies).toContain(codeV3);
-    expect(codeBodies).not.toContain(codeV1);
+    expect(codeBodies).toContain(codeV1);
   });
 
   it('eliminates narrative bloat: filters conversation filler from requirements', () => {

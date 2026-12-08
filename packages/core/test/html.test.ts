@@ -6,6 +6,23 @@ import type { Conversation } from '../src/model.ts';
 
 const OFF: ExportOptions = { ...defaultExportOptions, includeThinking: false, includeSearchSources: false };
 
+it('offline HTML omits remote images and keeps embedded raster images', () => {
+  const output = exportHtml({
+    id: 'offline',
+    source: 'chatgpt',
+    title: 'Offline',
+    messages: [{
+      id: 'm1', role: 'assistant', parts: [
+        { kind: 'image', src: 'https://example.test/remote.png', alt: 'remote' },
+        { kind: 'image', src: 'data:image/png;base64,AAAA', alt: 'embedded' },
+      ],
+    }],
+  }, { ...defaultExportOptions, offlineHtml: true });
+  expect(output).not.toContain('example.test');
+  expect(output).toContain('data:image/png;base64,AAAA');
+  expect(output).toContain('Content-Security-Policy');
+});
+
 const conv: Conversation = {
   id: 'h1',
   title: 'HTML <golden> & "friends"',

@@ -14,6 +14,7 @@ export interface Frame {
 
 export interface SegmentOwner {
   msgId: string;
+  turn: number;
   role: 'user' | 'assistant';
   part: number;
   filename: string;
@@ -33,7 +34,7 @@ export function flatten(c: Conversation): Flat {
   const offsets: number[] = [];
   const owners: SegmentOwner[] = [];
   let pos = 0;
-  for (const m of c.messages) {
+  for (const [index, m] of c.messages.entries()) {
     for (let i = 0; i < m.parts.length; i++) {
       const p = m.parts[i];
       if (p === undefined) continue;
@@ -63,7 +64,7 @@ export function flatten(c: Conversation): Flat {
       const sep = pieces.length === 0 ? '' : '\n\n';
       pieces.push(sep + body);
       offsets.push(pos + sep.length);
-      owners.push({ msgId: m.id, role: m.role, part: i, filename });
+      owners.push({ msgId: m.id, turn: index + 1, role: m.role, part: i, filename });
       pos += sep.length + body.length;
     }
   }

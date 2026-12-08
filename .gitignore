@@ -4,8 +4,8 @@ test-results/
 playwright-report/
 *.tsbuildinfo
 
-# Release artifacts (rebuilt via `pnpm package`; checksums recorded at release time)
-release/
+# Generated GitHub release ZIPs and checksum files
+/release/
 
 # Environment / secrets (PDF endpoint keys, JWKs must never be committed)
 .env

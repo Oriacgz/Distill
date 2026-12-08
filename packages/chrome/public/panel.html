@@ -32,7 +32,7 @@
     </div>
     <div id="trim-diff" class="trim-diff hidden"></div>
     <div id="batch-results" class="batch-results hidden"></div>
-    <button id="batch-cancel-btn" type="button" class="header-btn batch-cancel hidden" title="Stop the batch after the current tab">Cancel batch</button>
+    <button id="batch-cancel-btn" type="button" class="header-btn batch-cancel hidden" title="Stop the active capture or compaction and cancel the remaining tabs">Cancel batch</button>
 
     <!-- Filter tabs -->
     <nav class="filter-bar" aria-label="Message filters">
@@ -187,7 +187,7 @@
 
         <div class="settings-item">
           <span class="settings-item-label">
-            Conversation Link <span class="info-bubble" title="Adds the conversation URL to Markdown front matter and the styled-HTML header">ⓘ</span>
+            Conversation Link <span class="info-bubble" title="Includes the conversation URL in Markdown, HTML and JSON">ⓘ</span>
           </span>
           <input type="checkbox" id="opt-conversation-link" class="claude-check" checked />
         </div>
@@ -198,6 +198,16 @@
           </span>
           <input type="checkbox" id="opt-timestamps" class="claude-check" checked />
         </div>
+
+        <label class="settings-item">
+          <span class="settings-item-label">Offline HTML <span class="info-bubble" title="Keeps embedded images and omits remote images">ⓘ</span></span>
+          <input type="checkbox" id="opt-offline-html" class="claude-check" />
+        </label>
+
+        <label class="settings-item">
+          <span class="settings-item-label">Keep export history <span class="info-bubble" title="When off, new history is kept only while this panel is open">ⓘ</span></span>
+          <input type="checkbox" id="opt-persistent-history" class="claude-check" checked />
+        </label>
 
         <div class="settings-item">
           <span class="settings-item-label">Date &amp; Time</span>
@@ -322,8 +332,6 @@
           <a href="#" id="about-changelog" class="blue-link">Changelog</a>
         </div>
 
-        <input id="opt-w" type="hidden" />
-        <input id="opt-s" type="hidden" />
         <input id="opt-budget" type="hidden" />
       </div>
     </div>
@@ -347,6 +355,7 @@
         <div id="conflict-list"></div>
         <div class="dialog-actions">
           <button id="conflict-cancel" type="button">Cancel</button>
+          <button id="conflict-cancel-batch" type="button" class="hidden">Cancel batch</button>
           <button id="conflict-ok" type="button" class="primary">Use selected</button>
         </div>
       </div>

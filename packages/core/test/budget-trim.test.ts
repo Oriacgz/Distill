@@ -18,7 +18,7 @@ describe('Phase B4: structured trim tracking', () => {
   it('reports requirements dropped under pressure with their statements', () => {
     const reqs = Array.from({ length: 30 }, (_, i) => `Requirement number ${i} needs handling. ` + 'detail '.repeat(20));
     const g = graphWith(['Use event sourcing.'], reqs);
-    const res = fitBudgetAndSynthesize(g, { budgetTokens: 150, jaccardThreshold: 0.6 });
+    const res = fitBudgetAndSynthesize(g, { budgetTokens: 150 });
     const dropped = res.trimmedItems.filter((t) => t.kind === 'requirement');
     expect(dropped.length).toBeGreaterThan(0);
     for (const d of dropped) expect(d.strategy).toBe(3);
@@ -31,25 +31,24 @@ describe('Phase B4: structured trim tracking', () => {
       ['Decision alpha about caching. ' + 'context '.repeat(30), 'Decision beta about queues. ' + 'context '.repeat(30)],
       [],
     );
-    const res = fitBudgetAndSynthesize(g, { budgetTokens: 60, jaccardThreshold: 0.6 });
+    const res = fitBudgetAndSynthesize(g, { budgetTokens: 60 });
     const dropped = res.trimmedItems.filter((t) => t.kind === 'decision');
     expect(dropped.length).toBeGreaterThan(0);
     for (const d of dropped) expect(d.strategy).toBe(4);
     expect(res.xml).not.toContain('Decision alpha');
   });
 
-  it('reports code comment stripping per file', () => {
+  it('preserves code and reports an over-budget result', () => {
     const g = graphWith([], []);
-    const res = fitBudgetAndSynthesize(g, { budgetTokens: 30, jaccardThreshold: 0.6 });
-    const comments = res.trimmedItems.filter((t) => t.kind === 'comment');
-    expect(comments).toContainEqual({ kind: 'comment', statement: 'commented.ts', strategy: 2 });
-    expect(res.xml).not.toContain('secret comment');
-    expect(res.xml).toContain('function auth');
+    const res = fitBudgetAndSynthesize(g, { budgetTokens: 30 });
+    expect(res.warning).toContain('exceed');
+    expect(res.xml).toContain(g.codeAssets.get('commented.ts')?.codeBody);
+    expect(res.trimmedItems).toEqual([]);
   });
 
   it('reports elaboration truncation when requirements get cut to first sentence', () => {
     const g = graphWith([], ['First part stays. Second part should go. ' + 'more '.repeat(10)]);
-    const res = fitBudgetAndSynthesize(g, { budgetTokens: 80, jaccardThreshold: 0.6 });
+    const res = fitBudgetAndSynthesize(g, { budgetTokens: 80 });
     const elabs = res.trimmedItems.filter((t) => t.kind === 'elaboration');
     expect(elabs.length).toBe(1);
     expect(elabs[0]?.statement).toBe('First part stays');

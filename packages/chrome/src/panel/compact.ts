@@ -1,140 +1,155 @@
-// "Compact for AI": runs the IRS engine in the dedicated worker (4.8) and shows
-// conflicts (4.5) before final compilation. Progress is a 4-step coarse channel.
 import type { Conversation } from '@aice/core';
 import { download } from './download.ts';
+import { filteredMessages } from '@aice/core/export/options';
 import { exportFilename } from '@aice/core/export/filename';
 import { getState, setState, selectedConversation } from './store.ts';
-import type { IrsRequest, IrsResponse } from '../protocol.ts';
+import type { IrsRequest, IrsResponse, Progress } from '../protocol.ts';
 import { recordTrim } from './trim.ts';
 
-let worker: Worker | null = null;
-
-function getWorker(): Worker {
-  if (worker === null) worker = new Worker(chrome.runtime.getURL('irs.worker.js'));
-  return worker;
-}
-
-function post(req: IrsRequest): void {
-  getWorker().postMessage(req);
-}
+type CompactionResult = Extract<IrsResponse, { type: 'done' }>;
+type Conflict = Extract<IrsResponse, { type: 'conflicts' }>['conflicts'][number];
+let panelRun: AbortController | null = null;
 
 export function terminateIrsWorker(): void {
-  worker?.terminate();
-  worker = null;
+  panelRun?.abort();
 }
 
-/** Runs compaction; resolves with the XML or rejects with a user-facing message.
- *  Honors the current selection: only the selected messages are compacted
- *  (bugfix — it previously always compacted the FULL conversation regardless
- *  of what was selected). */
-export function compact(): Promise<string> {
-  const conversation = selectedConversation();
-  const { settings } = getState();
-  if (conversation === null || conversation.messages.length === 0) {
-    return Promise.reject(new Error('Load a conversation and select at least one message first.'));
-  }
+export function runCompaction(
+  conversation: Conversation,
+  budgetTokens: number,
+  signal: AbortSignal,
+  onProgress?: (progress: Progress) => void,
+  cancelBatch?: () => void,
+): Promise<CompactionResult> {
   return new Promise((resolve, reject) => {
-    setState({ busy: 'compact', status: 'Compacting…', progress: { done: 0, total: 4 } });
-    const w = getWorker();
-    const onMsg = (e: MessageEvent<IrsResponse>): void => {
-      const r = e.data;
-      if (r.type === 'progress') {
-        setState({ progress: { done: r.done, total: r.total } });
-      } else if (r.type === 'conflicts') {
-        w.removeEventListener('message', onMsg);
-        setState({ busy: null, progress: null });
-        void resolveConflicts(r.conflicts).then((choices) => {
-          if (choices === null) {
-            setState({ status: 'Compaction cancelled.' });
-            reject(new Error('cancelled'));
-            return;
-          }
-          setState({ busy: 'compact', status: 'Recompiling with your choices…' });
-          post({ type: 'resolve', choices });
-          w.addEventListener('message', onMsg);
+    signal.throwIfAborted();
+    const worker = new Worker(chrome.runtime.getURL('irs.worker.js'));
+    let timer: ReturnType<typeof setTimeout>;
+    let active = true;
+    const cleanup = (): void => {
+      active = false;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      worker.terminate();
+    };
+    const fail = (error: Error): void => {
+      cleanup();
+      reject(error);
+    };
+    const abort = (): void => fail(new DOMException('Compaction cancelled.', 'AbortError'));
+    const send = (request: IrsRequest): void => {
+      timer = setTimeout(() => fail(new Error('Compaction timed out.')), 60_000);
+      worker.postMessage(request);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    worker.onerror = (event) => fail(new Error(event.message || 'Compaction worker failed.'));
+    worker.onmessageerror = () => fail(new Error('Could not read the compaction result.'));
+    worker.onmessage = ({ data }: MessageEvent<IrsResponse>) => {
+      if (data.type === 'progress') onProgress?.(data);
+      else if (data.type === 'error') fail(new Error(data.message));
+      else if (data.type === 'done') {
+        cleanup();
+        resolve(data);
+      } else if (data.type === 'conflicts') {
+        clearTimeout(timer);
+        void chooseConflicts(data.conflicts, signal, cancelBatch).then((choices) => {
+          if (!active) return;
+          if (choices === null) fail(new Error(cancelBatch !== undefined ? 'Skipped unresolved chat.' : 'Compaction cancelled.'));
+          else send({ type: 'resolve', choices });
         });
-        return;
-      } else if (r.type === 'done') {
-        w.removeEventListener('message', onMsg);
-        // 5.1 memory hygiene: terminate the worker after the run so repeated
-        // compactions cannot accumulate workers or tiktoken instances.
-        terminateIrsWorker();
-        const ratio = r.tokensIn > 0 ? `${(r.tokensIn / Math.max(1, r.tokensOut)).toFixed(0)}×` : '';
-        setState({
-          busy: null,
-          progress: null,
-          status: `Compacted: ${r.tokensIn} → ${r.tokensOut} tokens (${ratio})${r.trimmed.length > 0 ? `, trimmed: ${r.trimmed.join(', ')}` : ''}`,
-        });
-        recordTrim(r.trimmedItems);
-        if (r.warning !== null) download('compaction-warning.txt', 'text/plain', r.warning);
-        resolve(r.xml);
-      } else if (r.type === 'error') {
-        w.removeEventListener('message', onMsg);
-        terminateIrsWorker();
-        setState({ busy: null, progress: null, status: `Compaction failed: ${r.message}` });
-        reject(new Error(r.message));
       }
     };
-    w.addEventListener('message', onMsg);
-    post({
-      type: 'start',
-      conversation,
-      windowTokens: settings.windowW,
-      strideTokens: settings.strideS,
-      budgetTokens: settings.tokenBudget,
-    });
+    send({ type: 'start', conversation, budgetTokens });
   });
 }
 
-/** 4.5 verification panel: one radio group per conflict, "use latest" default. */
-function resolveConflicts(
-  conflicts: { key: string; history: { value: string; turn: number }[] }[],
-): Promise<Record<string, string> | null> {
-  if (conflicts.length === 0) return Promise.resolve({});
-  return new Promise((resolve) => {
-    const host = document.getElementById('conflict-list');
-    const dialog = document.getElementById('conflict-dialog');
-    if (host === null || dialog === null) {
-      resolve(null);
-      return;
+export async function compact(): Promise<string> {
+  const { conversation: snapshot, selection, settings } = getState();
+  const conversation = selectedConversation();
+  if (conversation === null || conversation.messages.length === 0) {
+    throw new Error('Load a conversation and select at least one message first.');
+  }
+  terminateIrsWorker();
+  const controller = new AbortController();
+  panelRun = controller;
+  setState({ busy: 'compact', status: 'Compacting…', progress: { done: 0, total: 4 } });
+  try {
+    const input = { ...conversation, messages: filteredMessages(conversation, settings) };
+    const result = await runCompaction(input, settings.tokenBudget, controller.signal, (progress) => setState({ progress }));
+    const current = getState();
+    if (current.conversation !== snapshot || current.selection.join(',') !== selection.join(',') ||
+      (['tokenBudget', 'includeThinking', 'includeToolUse', 'includeArtifacts'] as const)
+        .some((key) => current.settings[key] !== settings[key])) {
+      throw new Error('Selection or compaction settings changed. Run compaction again.');
     }
+    setState({ status: 'Compacted: ' + result.tokensIn + ' → ' + result.tokensOut + ' tokens' +
+      (result.warning === null ? '' : ' · ' + result.warning) });
+    recordTrim(result.trimmedItems);
+    return result.xml;
+  } catch (error) {
+    if (panelRun === controller) setState({ status: error instanceof Error ? error.message : String(error) });
+    throw error;
+  } finally {
+    if (panelRun === controller) {
+      panelRun = null;
+      setState({ busy: null, progress: null });
+    }
+  }
+}
+
+function chooseConflicts(conflicts: Conflict[], signal: AbortSignal, cancelBatch?: () => void): Promise<Record<string, string> | null> {
+  const host = document.getElementById('conflict-list');
+  const dialog = document.getElementById('conflict-dialog');
+  const cancel = document.getElementById('conflict-cancel');
+  const stop = document.getElementById('conflict-cancel-batch');
+  const confirm = document.getElementById('conflict-ok');
+  if (host === null || dialog === null || cancel === null || confirm === null) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    const groups = new Map<string, HTMLFieldSetElement>();
     host.textContent = '';
-    for (const c of conflicts) {
+    conflicts.forEach((conflict, groupIndex) => {
       const group = document.createElement('fieldset');
+      groups.set(conflict.key, group);
       const legend = document.createElement('legend');
-      legend.textContent = c.key;
+      legend.textContent = conflict.key;
       group.append(legend);
-      c.history.forEach((h, i) => {
+      conflict.history.forEach((entry, index) => {
         const label = document.createElement('label');
         const radio = document.createElement('input');
         radio.type = 'radio';
-        radio.name = `conflict-${c.key}`;
-        radio.value = h.value;
-        // "Use latest" is the default selection.
-        radio.checked = i === c.history.length - 1;
-        // 3.5: role-labelled options with a longer preview so the choice is readable.
-        const which = i === c.history.length - 1 ? 'Latest' : 'Earlier';
-        const preview = h.value.slice(0, 120);
-        label.append(radio, document.createTextNode(` ${which} (turn ${h.turn}): ${preview}`));
+        radio.name = 'conflict-' + groupIndex;
+        radio.value = entry.value;
+        radio.checked = index === conflict.history.length - 1;
+        const when = radio.checked ? 'Latest' : 'Earlier';
+        label.append(radio, document.createTextNode(' ' + when + ' (turn ' + entry.turn + '): ' + entry.value.slice(0, 120)));
         group.append(label);
       });
       host.append(group);
-    }
-    dialog.classList.remove('hidden');
+    });
     const done = (choices: Record<string, string> | null): void => {
+      listeners.abort();
+      signal.removeEventListener('abort', abort);
       dialog.classList.add('hidden');
       host.textContent = '';
       resolve(choices);
     };
-    dialog.querySelector('#conflict-ok')?.addEventListener('click', () => {
-      const choices: Record<string, string> = {};
-      for (const c of conflicts) {
-        const sel = host.querySelector<HTMLInputElement>(`input[name="conflict-${c.key}"]:checked`);
-        if (sel !== null) choices[c.key] = sel.value;
+    const abort = (): void => done(null);
+    signal.addEventListener('abort', abort, { once: true });
+    cancel.textContent = cancelBatch !== undefined ? 'Skip chat' : 'Cancel';
+    stop?.classList.toggle('hidden', cancelBatch === undefined);
+    if (cancelBatch !== undefined) stop?.addEventListener('click', cancelBatch, options);
+    cancel.addEventListener('click', abort, options);
+    confirm.addEventListener('click', () => {
+      const choices = new Map<string, string>();
+      for (const [key, group] of groups) {
+        const selected = group.querySelector<HTMLInputElement>('input:checked');
+        if (selected !== null) choices.set(key, selected.value);
       }
-      done(choices);
-    }, { once: true });
-    dialog.querySelector('#conflict-cancel')?.addEventListener('click', () => done(null), { once: true });
+      done(Object.fromEntries(choices));
+    }, options);
+    dialog.classList.remove('hidden');
   });
 }
 
